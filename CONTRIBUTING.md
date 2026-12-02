@@ -20,7 +20,7 @@ This repository separates **search** (AI/GPU heuristics) from **verification** (
 
 1. **Extend `[Sta2026]` Continuous Sign-Split to Newer `C_89` Bases (or Independently Replay `*` Bounds)**
    - In [`teorth/optimizationproblems/constants/89a.md`](https://github.com/teorth/optimizationproblems/blob/main/constants/89a.md), three lower bounds (`[Pat2026]`, `[Asl2026]`, `[Ina2026]`) currently carry an asterisk `*` (no independent outside replay yet).
-   - High-impact PRs: write a clean, independent exact replay script for any `*` bound, or apply our continuous balanced sign-split refinement (`221,460+` fractional amplitudes under `c_4(W^(2m)) - c_4(W^(m)) = Delta_3(d) + Delta_4(d)`) on top of a stronger base graphon.
+   - High-impact PRs: write a clean, independent exact replay script for any `*` bound, or apply the continuous balanced sign-split refinement (`221,460+` fractional amplitudes under `c_4(W^(2m)) - c_4(W^(m)) = Delta_3(d) + Delta_4(d)`) on top of a stronger base graphon.
 2. **Accelerate `c89_certificate_package/verify_c89_exact.py` in Rust, C++, or CUDA**
    - Port the multi-prime CRT evaluator (`8` primes `< 5.6e6` + independent check prime `p = 5,592,227`) to Rust/C++/CUDA while reproducing `c89_certificate_package/CERTIFICATE_RESULT.txt` digit-for-digit.
 3. **New `TaskCartridge` Targets for `teorth/optimizationproblems`**
@@ -33,7 +33,7 @@ This repository separates **search** (AI/GPU heuristics) from **verification** (
 ## Running Existing Verifiers
 
 ```bash
-# 1. C_89 exact multi-prime CRT verifier (see c89_certificate_package/README.md for base file)
+# 1. C_89 exact multi-prime CRT verifier (base file c89_stepgraphon_D20.json.gz from JeetuSK0808/tao-constants-certificates, commit 3d9431a)
 python c89_certificate_package/verify_c89_exact.py /path/to/c89_stepgraphon_D20.json.gz c89_certificate_package/c89_7680_delta_D20.npz
 
 # 2. Heilbronn n=13..17 exact 500-dps & rational verifier
