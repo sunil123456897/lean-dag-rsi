@@ -4,6 +4,23 @@
 
 ---
 
+## Externally Verified & Merged Results
+
+| Problem / Repository | Status | Result & Verification |
+|---|---|---|
+| **`C_89` (Ramsey multiplicity of $K_4$)** — [`teorth/optimizationproblems#460`](https://github.com/teorth/optimizationproblems/pull/460) (consolidated from [`#380`](https://github.com/teorth/optimizationproblems/pull/380), key **`[Sta2026]`**) | **`MERGED` into `main`** (`2026-11-29`) | **$C_{89} \le 0.0301388757$** (best independently replayed bound on `main`, without `*`). Certified via multi-prime CRT ([`c89_certificate_package/verify_c89_exact.py`](c89_certificate_package/verify_c89_exact.py)) and independently exact-replayed by `JeetuSK0808` (`commit 2696be94`). |
+| **Heilbronn triangle problem ($n = 13, 16$)** — [`tejstead/heilbronn-site#148`](https://github.com/tejstead/heilbronn-site/pull/148) | **`MERGED` into `main`** (`2026-11-21`) | 500-digit KKT-Newton & exact rational certificates ([`heilbronn_pr_package/verify_pr_package.py`](heilbronn_pr_package/verify_pr_package.py), Lean 4 proof in [`lean4_certificates/Cert_Heilbronn_13_14.lean`](lean4_certificates/Cert_Heilbronn_13_14.lean)). |
+
+```bash
+# C_89 exact multi-prime CRT verifier (see c89_certificate_package/README.md)
+python c89_certificate_package/verify_c89_exact.py /path/to/c89_stepgraphon_D20.json.gz c89_certificate_package/c89_7680_delta_D20.npz
+
+# Heilbronn n=13..17 exact 500-dps & rational verifier
+python heilbronn_pr_package/verify_pr_package.py
+```
+
+---
+
 ## Содержание
 1. [Обзор архитектуры (`Lean-DAG-RSI` → `SLEEP-DAG-RSI v8`)](#1-обзор-архитектуры-lean-dag-rsi--sleep-dag-rsi-v8)
 2. [Математический аудит и ключевые алгоритмические механизмы (v1–v8)](#2-математический-аудит-и-ключевые-алгоритмические-механизмы-v1v8)
