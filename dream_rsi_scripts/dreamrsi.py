@@ -787,6 +787,99 @@ def cmd_sleep(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_arena(args: argparse.Namespace) -> int:
+    """Lean-DAG-RSI v9 Universal Idea Arena (`--demo` or `--scaffold`)."""
+    from arena import Arena, ArenaSpec, format_brief
+    import numpy as np
+
+    if args.scaffold:
+        task_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", args.task or "my_task").strip("_") or "my_task"
+        out_dir = os.path.abspath(args.dir)
+        os.makedirs(out_dir, exist_ok=True)
+        out_path = os.path.join(out_dir, f"arena_{task_slug}.py")
+        if os.path.exists(out_path) and not args.force:
+            print(f"ERROR: {out_path} already exists (pass --force to overwrite)", file=sys.stderr)
+            return 2
+        template = textwrap.dedent(
+            f'''\
+            """Lean-DAG-RSI v9 Universal Idea Arena Template for `{task_slug}`."""
+            import os, sys
+            import numpy as np
+
+            SCRIPTS_DIR = os.environ.get("DREAM_SCRIPTS", r"{_THIS_DIR}")
+            if SCRIPTS_DIR not in sys.path:
+                sys.path.insert(0, SCRIPTS_DIR)
+            from arena import Arena, ArenaSpec, format_brief
+
+            N_BUCKETS = 80  # Replace with your real dataset / instance count
+
+            def evaluate_slice(cand, idxs):
+                # L0 (required): return one real float per bucket index in `idxs`
+                return [float(-abs(cand["x"] - 0.5) - 0.01 * (i % 5)) for i in idxs]
+
+            spec = ArenaSpec(
+                task_name="{task_slug}",
+                baseline={{"x": 0.0}},
+                directions={{
+                    "idea_a": {{"x": 0.2}},
+                    "idea_b": {{"x": 0.45}},
+                    "idea_c": {{"x": 0.9}},
+                }},
+                evaluate_slice=evaluate_slice,
+                n_buckets=N_BUCKETS,
+                aggregation="mean",       # "mean" | "min" | "max" | "sharpe"
+                maximize=True,
+                # L1 (optional): uncomment to unlock Bandit + Online Headroom Racing
+                # mutate=lambda c, rng: {{"x": float(c["x"] + rng.normal(0.0, 0.08))}},
+                # crossover=lambda u, v: {{"x": 0.5 * (u.candidate["x"] + v.candidate["x"])}},
+                # L2 (optional): uncomment for single-shot Blind Vault & Exact Verification
+                # blind_vault_eval=lambda cand: {{"vault_score": ..., "delta_vs_baseline": ...}},
+                # exact_verify=lambda cand: (True, {{"checked": True}}),
+            )
+
+            if __name__ == "__main__":
+                report = Arena(spec, seed=42).run(budget=24.0)
+                print(format_brief(report))
+            '''
+        )
+        with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(template)
+        print(f"Scaffolded Arena v9 template: {out_path}")
+        return 0
+
+    # Default / --demo: self-contained 80-bucket demo showing L0+L1+L2 & ASCII Decision Brief
+    rng_data = np.random.default_rng(2026)
+    xs = rng_data.normal(0.0, 1.0, size=(80, 4))
+    y_true = np.where(xs[:, 0] >= 0.0, 2.0 * xs[:, 1] - xs[:, 2], -1.5 * xs[:, 1] + 1.2 * xs[:, 3])
+
+    def _eval_slice(cand: np.ndarray, idxs) -> list:
+        sub_x = xs[list(idxs)]
+        sub_y = y_true[list(idxs)]
+        pred = sub_x @ cand
+        return [float(-((p - y) ** 2)) for p, y in zip(pred, sub_y)]
+
+    spec = ArenaSpec(
+        task_name=args.task or "arena_demo",
+        baseline=np.zeros(4, dtype=np.float64),
+        directions={
+            "dir_pos_regime": np.array([0.0, 1.6, -0.8, 0.0]),
+            "dir_neg_regime": np.array([0.0, -1.2, 0.0, 1.0]),
+            "dir_balanced": np.array([0.1, 0.3, -0.4, 0.5]),
+            "dir_noisy_bad": np.array([2.0, -2.0, 2.0, -2.0]),
+        },
+        evaluate_slice=_eval_slice,
+        n_buckets=80,
+        aggregation="mean",
+        maximize=True,
+        param_bounds=[(-3.0, 3.0)] * 4,
+        crossover=lambda u, v: 0.5 * (u.candidate + v.candidate),
+        exact_verify=lambda c: (bool(np.all(np.isfinite(c))), {"norm": round(float(np.linalg.norm(c)), 4)}),
+    )
+    rep = Arena(spec, seed=7, pool_dir=args.pool).run(budget=float(args.budget))
+    print(format_brief(rep))
+    return 0
+
+
 def main(argv: list | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="dreamrsi",
@@ -862,6 +955,17 @@ def main(argv: list | None = None) -> int:
         "--demo", action="store_true", help="run on synthetic demo tree"
     )
     sl_sub.set_defaults(func=cmd_sleep)
+
+    ar_sub = sub.add_parser(
+        "arena", help="run or scaffold Lean-DAG-RSI v9 Universal Idea Arena"
+    )
+    ar_sub.add_argument("--demo", action="store_true", help="run self-contained v9 Arena demo")
+    ar_sub.add_argument("--scaffold", action="store_true", help="generate ~30-line Arena v9 template")
+    ar_sub.add_argument("--dir", default=".", help="target directory for --scaffold")
+    ar_sub.add_argument("--task", default="arena_demo", help="task name")
+    ar_sub.add_argument("--budget", type=float, default=16.0, help="compute budget in full-eval equivalents")
+    ar_sub.add_argument("--force", action="store_true", help="overwrite existing template file")
+    ar_sub.set_defaults(func=cmd_arena)
 
     args = ap.parse_args(argv)
     return args.func(args)

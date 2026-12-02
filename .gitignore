@@ -26,6 +26,10 @@ Thumbs.db
 btc_sleep_dag_rsi/
 Статьи_RSI_и_Самосовершенствование/
 
+# Local publication drafts & raw C_89 search sandbox (clean certificate lives in c89_certificate_package/)
+drafts/
+ramsey_discovery/
+
 # Experiment logs, checkpoints & temporary scratch outputs
 *.log
 *.tmp

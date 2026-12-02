@@ -176,17 +176,34 @@ class World:
         gamma: float = 0.65,
         tau_cap: float = 1.5,
         crossover_synergy: float = 0.35,
+        strict_real_only: bool = False,
+        crossover_resolver: Optional[Callable[[Node, Node], Optional[Node]]] = None,
     ):
         self.tree = tree
         self.problem = problem or Problem()
-        self.allow_counterfactual = allow_counterfactual
-        self.allow_crossover = allow_crossover
+        self.strict_real_only = bool(strict_real_only)
+        self.crossover_resolver = crossover_resolver
+        self.allow_counterfactual = False if self.strict_real_only else bool(allow_counterfactual)
+        self.allow_crossover = bool(allow_crossover)
         self.gamma = gamma
         self.tau_cap = tau_cap
         self.crossover_synergy = crossover_synergy
         self._pos_gains = _collect_positive_gains(tree, self.problem)
         self.tukey_cap = compute_tukey_cap(tree, self.problem, tau_cap)
         self.max_depth = max((n.attempt for n in tree.nodes.values()), default=1)
+        self._recorded_crossovers: Dict[Tuple[str, str], str] = {}
+        self._crossover_node_ids: Set[str] = set()
+        for n in tree.nodes.values():
+            sec_pid = n.meta.get("secondary_parent_id") if isinstance(n.meta, dict) else None
+            if (
+                n.parent_id is not None
+                and isinstance(sec_pid, str)
+                and sec_pid
+                and not n.meta.get("counterfactual")
+            ):
+                pair = (min(n.parent_id, sec_pid), max(n.parent_id, sec_pid))
+                self._recorded_crossovers[pair] = n.id
+                self._crossover_node_ids.add(n.id)
         self.reset()
 
     def reset(self) -> None:
@@ -281,9 +298,13 @@ class World:
           when present).
         """
         use_cf = (
-            self.allow_counterfactual
-            if allow_counterfactual is None
-            else allow_counterfactual
+            False
+            if self.strict_real_only
+            else (
+                self.allow_counterfactual
+                if allow_counterfactual is None
+                else allow_counterfactual
+            )
         )
         use_xo = self.allow_crossover if allow_crossover is None else allow_crossover
 
@@ -292,6 +313,7 @@ class World:
             c
             for c in self.tree.children_map.get(self.tree.root_id, [])
             if c not in self.revealed
+            and (not self.strict_real_only or c not in self._crossover_node_ids)
         ]
         if root_kids:
             actions.append(self.tree.root_id)
@@ -300,9 +322,29 @@ class World:
         for nid, node in self.revealed.items():
             if nid == self.tree.root_id:
                 continue
-            kids = self.tree.children_map.get(nid, [])
+            if self.strict_real_only and (
+                nid in self._crossover_node_ids
+                or (isinstance(node.meta, dict) and node.meta.get("is_crossover_child"))
+            ):
+                continue
+            kids = [
+                c
+                for c in self.tree.children_map.get(nid, [])
+                if not self.strict_real_only or c not in self._crossover_node_ids
+            ]
             has_revealed_child = any(c in self.revealed for c in kids) or any(
-                other.parent_id == nid for other in self.revealed.values()
+                other.parent_id == nid
+                and (
+                    not self.strict_real_only
+                    or (
+                        other.id not in self._crossover_node_ids
+                        and not (
+                            isinstance(other.meta, dict)
+                            and other.meta.get("is_crossover_child")
+                        )
+                    )
+                )
+                for other in self.revealed.values()
             )
             if has_revealed_child:
                 continue
@@ -338,6 +380,13 @@ class World:
                         pair = (min(u_id, v_id), max(u_id, v_id))
                         if pair in self._used_crossovers:
                             continue
+                        if self.strict_real_only:
+                            has_recorded = (
+                                pair in self._recorded_crossovers
+                                and self._recorded_crossovers[pair] not in self.revealed
+                            )
+                            if not has_recorded and self.crossover_resolver is None:
+                                continue
                         nu, nv = self.revealed[u_id], self.revealed[v_id]
                         su, sv = self.problem.score(nu), self.problem.score(nv)
                         fp = compute_error_fingerprint(
@@ -351,6 +400,8 @@ class World:
                             gamma=self.gamma,
                         )
                         if fp["has_fingerprint"] and fp["oracle_union_gain"] <= 0.0:
+                            if self.strict_real_only:
+                                continue
                             prio = (-1.0, fp["projected_score"], su + sv)
                         else:
                             prio = (
@@ -391,6 +442,50 @@ class World:
                 pair = (min(u, v), max(u, v))
                 self._used_crossovers.add(pair)
                 self._cf_counter += 1
+
+                # 1. Pre-recorded real crossover node in the frozen tree
+                if (
+                    pair in self._recorded_crossovers
+                    and self._recorded_crossovers[pair] not in self.revealed
+                ):
+                    rec_child = self.tree.nodes[self._recorded_crossovers[pair]]
+                    self.revealed[rec_child.id] = rec_child
+                    self.probes += 1
+                    out.append(rec_child)
+                    continue
+
+                # 2. Live real crossover evaluator callback (zero synthetic projection)
+                if self.crossover_resolver is not None:
+                    real_child = self.crossover_resolver(node_u, node_v)
+                    if real_child is not None:
+                        if real_child.id in self.revealed:
+                            real_child = Node(
+                                id=f"{real_child.id}_{self._cf_counter}",
+                                parent_id=real_child.parent_id,
+                                branch=real_child.branch,
+                                attempt=real_child.attempt,
+                                score=real_child.score,
+                                fail_class=real_child.fail_class,
+                                error=real_child.error,
+                                artifact=real_child.artifact,
+                                pass_mask=real_child.pass_mask,
+                                bucket_scores=real_child.bucket_scores,
+                                meta=dict(real_child.meta),
+                            )
+                        real_child.meta.setdefault("secondary_parent_id", v)
+                        real_child.meta["is_crossover_child"] = True
+                        self.revealed[real_child.id] = real_child
+                        self.probes += 1
+                        out.append(real_child)
+                    continue
+
+                # 3. Strict real-only mode hard-blocks synthetic score fabrication
+                if self.strict_real_only:
+                    raise ValueError(
+                        f"strict_real_only=True forbids synthetic crossover score fabrication for {pid!r}"
+                    )
+
+                # 4. Legacy toy-simulator heuristic projection (strict_real_only=False only)
                 if len(u) <= 24 and len(v) <= 24:
                     cid = f"xover_{self._cf_counter}_{u}_{v}"
                 else:
@@ -420,6 +515,7 @@ class World:
                     meta={
                         "secondary_parent_id": v,
                         "counterfactual": "crossover",
+                        "synthetic_toy_score": True,
                         "oracle_union_gain": fp["oracle_union_gain"],
                         "union_rate": fp["union_rate"],
                     },
@@ -434,14 +530,16 @@ class World:
             pending = [
                 c
                 for c in self.tree.children_map.get(pid, [])
-                if c not in self.revealed and self._all_parents_revealed(c)
+                if c not in self.revealed
+                and (not self.strict_real_only or c not in self._crossover_node_ids)
+                and self._all_parents_revealed(c)
             ]
             if pending:
                 node = self.tree.nodes[pending[0]]
                 self.revealed[node.id] = node
                 self.probes += 1
                 out.append(node)
-            elif self.allow_counterfactual:
+            elif self.allow_counterfactual and not self.strict_real_only:
                 parent_node = self.revealed[pid]
                 ds = self._last_positive_gain(pid)
                 if ds > 0.0 and parent_node.attempt < self.max_depth:
@@ -464,7 +562,11 @@ class World:
                         attempt=parent_node.attempt + 1,
                         score=round(self.problem.score(parent_node) + gain, 4),
                         fail_class="ok",
-                        meta={"cf_step": cf_step_num, "counterfactual": "extrapolated"},
+                        meta={
+                            "cf_step": cf_step_num,
+                            "counterfactual": "extrapolated",
+                            "synthetic_toy_score": True,
+                        },
                     )
                     self.revealed[cid] = child
                     self.probes += 1
@@ -505,11 +607,26 @@ class World:
             "probes": float(n_probes),
             "rounds": float(k),
             "parallelism_efficiency": efficiency,
+            "synthetic_nodes": float(
+                sum(
+                    1
+                    for n in attempts
+                    if isinstance(n.meta, dict) and n.meta.get("counterfactual")
+                )
+            ),
         }
 
 
 class LeanDAGWorld(World):
-    """Replay world with counterfactual right-censored leaf estimation and DAG crossover enabled."""
+    """
+    Replay world with counterfactual right-censored leaf estimation and DAG crossover enabled.
+
+    WARNING: When `strict_real_only=False` (legacy toy-simulator default), right-censored
+    continuations (`cf_`) and unresolved crossovers (`projected_score`) are heuristic
+    extrapolations and MUST NOT be used for comparative policy benchmarking. Pass
+    `strict_real_only=True` (with pre-recorded crossover nodes or a real `crossover_resolver`)
+    for zero-gaming empirical comparisons.
+    """
 
     def __init__(
         self,
@@ -518,15 +635,19 @@ class LeanDAGWorld(World):
         gamma: float = 0.65,
         tau_cap: float = 1.5,
         crossover_synergy: float = 0.35,
+        strict_real_only: bool = False,
+        crossover_resolver: Optional[Callable[[Node, Node], Optional[Node]]] = None,
     ):
         super().__init__(
             tree,
             problem,
-            allow_counterfactual=True,
+            allow_counterfactual=not strict_real_only,
             allow_crossover=True,
             gamma=gamma,
             tau_cap=tau_cap,
             crossover_synergy=crossover_synergy,
+            strict_real_only=strict_real_only,
+            crossover_resolver=crossover_resolver,
         )
 
 
@@ -545,6 +666,11 @@ def reconstruct_trajectories(world: World) -> Dict[int, BranchTrajectory]:
     by_branch: Dict[int, List[Node]] = {}
     for nid, node in observed.items():
         if nid == world.tree.root_id or node.branch < 0:
+            continue
+        if world.strict_real_only and (
+            nid in world._crossover_node_ids
+            or (isinstance(node.meta, dict) and node.meta.get("is_crossover_child"))
+        ):
             continue
         by_branch.setdefault(node.branch, []).append(node)
 
@@ -853,10 +979,7 @@ class OptimalPolicy(Policy):
         exploit_queue: List[tuple] = []
         recovery_queue: List[tuple] = []
         underexplored_queue: List[tuple] = []
-
-        for act in legal:
-            if act.startswith("CROSSOVER("):
-                exploit_queue.append((best_anchor + 0.25 * span, act))
+        crossover_actions = [act for act in legal if act.startswith("CROSSOVER(")]
 
         for _, traj in trajectories.items():
             if traj.frontier_id not in legal_set or traj.hard_failed:
@@ -885,6 +1008,20 @@ class OptimalPolicy(Policy):
                 underexplored_queue.append((prio, traj.frontier_id))
             else:
                 exploit_queue.append((prio, traj.frontier_id))
+
+        # Under strict_real_only, never let CROSSOVER override OptimalPolicy's early-stop
+        # once all active branches have stagnated / been pruned.
+        if crossover_actions and (
+            not world.strict_real_only
+            or bool(exploit_queue or underexplored_queue or can_open_root)
+        ):
+            xo_prio = (
+                best_anchor + 0.05 * span
+                if world.strict_real_only
+                else best_anchor + 0.25 * span
+            )
+            for act in crossover_actions:
+                exploit_queue.append((xo_prio, act))
 
         exploit_queue.sort(reverse=True)
         recovery_queue.sort(reverse=True)
@@ -1245,17 +1382,66 @@ class LeanDAGPolicy(OptimalPolicy):
         if not ranked:
             return base_batch
         slots = world.tree.max_parallelism
-        # Prioritize the max-tilted frontiers first while preserving crossover/root slots
+        base_set = set(base_batch)
+        # Never resurrect stagnant/pruned branches that OptimalPolicy already filtered out
+        eligible_ranked = [fid for fid in ranked if fid in base_set]
+        if not eligible_ranked:
+            return base_batch
+
+        tilted_weights = rank_info["tilted_weights"]
+        elig_w_sum = sum(tilted_weights.get(fid, 0.0) for fid in eligible_ranked)
+        if elig_w_sum > 1e-12:
+            norm_w = {fid: tilted_weights.get(fid, 0.0) / elig_w_sum for fid in eligible_ranked}
+        else:
+            norm_w = {fid: 1.0 / float(len(eligible_ranked)) for fid in eligible_ranked}
+        ess = 1.0 / max(1e-12, sum(w * w for w in norm_w.values()))
+        champ_w = norm_w[eligible_ranked[0]]
+
+        # Allocate exploitation slots proportionally to entropic effective sample size (ESS):
+        # high tau + singular spike -> ESS collapses -> prune mediocre branches to save probes.
+        k_focus = max(1, min(slots, int(math.ceil(ess - 1e-9))))
+        min_w = 0.05 / float(max(1, len(eligible_ranked)))
+        focused_frontiers: List[str] = [eligible_ranked[0]]
+        for fid in eligible_ranked[1:]:
+            if len(focused_frontiers) >= k_focus:
+                break
+            if norm_w.get(fid, 0.0) >= min_w:
+                focused_frontiers.append(fid)
+        focused_set = set(focused_frontiers)
+
         chosen: List[str] = []
-        for fid in ranked:
-            if len(chosen) < slots and fid in base_batch and fid not in chosen:
-                chosen.append(fid)
-        for fid in ranked:
-            if len(chosen) < max(1, slots - 1) and fid not in chosen:
-                chosen.append(fid)
+        # 1. Preserve crossovers anchored on focused frontiers
         for act in base_batch:
-            if len(chosen) < slots and act not in chosen:
-                chosen.append(act)
+            if len(chosen) >= slots:
+                break
+            if act.startswith("CROSSOVER(") and act.endswith(")"):
+                inner = act[len("CROSSOVER(") : -1]
+                parts = [x.strip() for x in inner.split(",", 1)]
+                if len(parts) == 2 and (parts[0] in focused_set or parts[1] in focused_set):
+                    if act not in chosen:
+                        chosen.append(act)
+
+        # 2. Focused max-tilted frontiers (strict subset of base_batch)
+        for fid in focused_frontiers:
+            if len(chosen) < slots and fid not in chosen:
+                chosen.append(fid)
+
+        # 3. Preserve root-opening & repairable recovery only before a single spike dominates
+        if champ_w < 0.85:
+            root_id = world.tree.root_id
+            for act in base_batch:
+                if len(chosen) >= slots:
+                    break
+                if act == root_id:
+                    chosen.append(act)
+                elif (
+                    act in world.revealed
+                    and not world.problem.is_success(world.revealed[act])
+                    and world.problem.repairable(world.revealed[act])
+                    and act not in chosen
+                ):
+                    chosen.append(act)
+
         return chosen[:slots]
 
 
@@ -1392,20 +1578,32 @@ def replay(
     beta1: float = 0.01,
     beta2: float = 0.05,
     max_rounds: int = 40,
+    strict_real_only: bool = False,
+    crossover_resolver: Optional[Callable[[Node, Node], Optional[Node]]] = None,
+    max_probes: Optional[int] = None,
 ) -> Dict[str, float]:
     """Replay one policy against one frozen tree. Pure computation."""
-    use_cf = bool(getattr(policy, "use_counterfactual", False))
+    use_cf = False if strict_real_only else bool(getattr(policy, "use_counterfactual", False))
     use_xo = bool(getattr(policy, "use_crossover", False))
     world = World(
         tree,
         problem,
         allow_counterfactual=use_cf,
         allow_crossover=use_xo,
+        strict_real_only=strict_real_only,
+        crossover_resolver=crossover_resolver,
     )
     for _ in range(max_rounds):
+        if max_probes is not None and world.probes >= max_probes:
+            break
         batch = policy.batch(world)
         if not batch:
             break
+        if max_probes is not None:
+            rem = max_probes - world.probes
+            if rem <= 0:
+                break
+            batch = batch[:rem]
         world.probe(batch)
     return world.reward(beta1, beta2)
 
@@ -1417,6 +1615,9 @@ def replay_over_history(
     beta1: float = 0.01,
     beta2: float = 0.05,
     max_rounds: int = 40,
+    strict_real_only: bool = False,
+    crossover_resolver: Optional[Callable[[Node, Node], Optional[Node]]] = None,
+    max_probes: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Mean reward over every recorded tree, which is what makes policy selection
@@ -1425,7 +1626,20 @@ def replay_over_history(
     """
     if not trees:
         return {"mean_v": 0.0, "per_tree": [], "trees": 0}
-    per = [replay(t, policy, problem, beta1, beta2, max_rounds) for t in trees]
+    per = [
+        replay(
+            t,
+            policy,
+            problem,
+            beta1,
+            beta2,
+            max_rounds,
+            strict_real_only=strict_real_only,
+            crossover_resolver=crossover_resolver,
+            max_probes=max_probes,
+        )
+        for t in trees
+    ]
     return {
         "mean_v": sum(p["v"] for p in per) / len(per),
         "mean_quality": sum(p["quality"] for p in per) / len(per),
@@ -1442,6 +1656,9 @@ def select_policy(
     beta1: float = 0.01,
     beta2: float = 0.05,
     max_rounds: int = 40,
+    strict_real_only: bool = False,
+    crossover_resolver: Optional[Callable[[Node, Node], Optional[Node]]] = None,
+    max_probes: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     argmax over candidate policies by mean replay score.
@@ -1450,7 +1667,17 @@ def select_policy(
     returned policy is never worse than the incumbent on the frozen history.
     """
     scored = {
-        name: replay_over_history(trees, pol, problem, beta1, beta2, max_rounds)
+        name: replay_over_history(
+            trees,
+            pol,
+            problem,
+            beta1,
+            beta2,
+            max_rounds,
+            strict_real_only=strict_real_only,
+            crossover_resolver=crossover_resolver,
+            max_probes=max_probes,
+        )
         for name, pol in candidates.items()
     }
     best = max(scored, key=lambda k: scored[k]["mean_v"]) if scored else None
@@ -1470,12 +1697,24 @@ def sweep_beta(
     values: Optional[Sequence[float]] = None,
     beta1: float = 0.01,
     beta2: float = 0.05,
+    strict_real_only: bool = False,
+    crossover_resolver: Optional[Callable[[Node, Node], Optional[Node]]] = None,
+    max_probes: Optional[int] = None,
 ) -> List[tuple]:
     """Offline beta sweep. This is the 'dreaming' step in its simplest form."""
     vals = list(values) if values is not None else [i / 10 for i in range(11)]
     out = []
     for v in vals:
-        res = replay_over_history(trees, policy_cls(beta=v), problem, beta1, beta2)
+        res = replay_over_history(
+            trees,
+            policy_cls(beta=v),
+            problem,
+            beta1,
+            beta2,
+            strict_real_only=strict_real_only,
+            crossover_resolver=crossover_resolver,
+            max_probes=max_probes,
+        )
         out.append((round(v, 3), round(res["mean_v"], 6)))
     return sorted(out, key=lambda kv: kv[1], reverse=True)
 

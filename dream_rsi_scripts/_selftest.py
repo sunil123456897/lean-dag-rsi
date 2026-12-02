@@ -2708,6 +2708,309 @@ def main() -> int:
         f"count={len(xo_ids)} unique={len(set(xo_ids))} max_len={max(len(x) for x in xo_ids)}",
     )
 
+    # --- 22. Zero-Cheat Strict Real-Only Mode & Non-Degenerate Entropic Tau ---
+    print("22. Zero-Cheat strict_real_only mode, real crossover_resolver & entropic_tau ESS concentration:")
+
+    # 22a. strict_real_only=True forbids synthetic cf_ and projected_score crossover fabrication
+    t_strict = DiscoveryTree(task="strict-real-test", baseline_score=50.0, max_parallelism=3)
+    t_strict.add(Node(id="root", parent_id=None, branch=-1, attempt=0, score=50.0))
+    t_strict.add(Node(id="b0_a1", parent_id="root", branch=0, attempt=1, score=62.0, pass_mask=[1, 0, 1, 0]))
+    t_strict.add(Node(id="b1_a1", parent_id="root", branch=1, attempt=1, score=64.0, pass_mask=[0, 1, 0, 1]))
+    t_strict.add(Node(id="b0_a2", parent_id="b0_a1", branch=0, attempt=2, score=68.0, pass_mask=[1, 0, 1, 0]))
+    t_strict.add(Node(id="b1_a2", parent_id="b1_a1", branch=1, attempt=2, score=70.0, pass_mask=[0, 1, 0, 1]))
+    res_strict_no_xo = replay(
+        t_strict,
+        LeanDAGPortfolio(beta=0.8, use_counterfactual=True, use_crossover=True),
+        strict_real_only=True,
+    )
+    w_strict_err = World(t_strict, allow_counterfactual=True, allow_crossover=True, strict_real_only=True)
+    w_strict_err.probe(["root", "root"])
+    raised_strict_xo = False
+    try:
+        w_strict_err.probe(["CROSSOVER(b0_a1,b1_a1)"])
+    except ValueError:
+        raised_strict_xo = True
+    check(
+        "22a. strict_real_only=True blocks synthetic cf_ extrapolation and projected_score crossover",
+        res_strict_no_xo["synthetic_nodes"] == 0.0
+        and res_strict_no_xo["quality"] == 70.0
+        and res_strict_no_xo["probes"] == 4.0
+        and raised_strict_xo
+        and w_strict_err.allow_counterfactual is False,
+        f"q={res_strict_no_xo['quality']} probes={res_strict_no_xo['probes']} synth={res_strict_no_xo['synthetic_nodes']} raised={raised_strict_xo}",
+    )
+
+    # 22b. strict_real_only=True with real crossover_resolver + max_probes cap + zero tree-only leakage
+    xo_calls: List[tuple] = []
+
+    def _real_xo_resolver(nu: Node, nv: Node) -> Node:
+        xo_calls.append((nu.id, nv.id))
+        return Node(
+            id=f"real_xo_{nu.id}_{nv.id}",
+            parent_id=nu.id,
+            branch=nu.branch,
+            attempt=max(nu.attempt, nv.attempt) + 1,
+            score=77.5,
+            fail_class="ok",
+            pass_mask=[1, 1, 1, 1],
+            meta={"secondary_parent_id": nv.id},
+        )
+
+    res_strict_real_xo = replay(
+        t_strict,
+        LeanDAGPortfolio(beta=0.8, use_counterfactual=True, use_crossover=True),
+        strict_real_only=True,
+        crossover_resolver=_real_xo_resolver,
+    )
+    res_capped = replay(
+        t_strict,
+        OptimalPolicy(beta=0.8),
+        strict_real_only=True,
+        crossover_resolver=_real_xo_resolver,
+        max_probes=3,
+    )
+    check(
+        "22b. strict_real_only=True uses real crossover_resolver, respects max_probes=3, and isolates OptimalPolicy",
+        len(xo_calls) >= 1
+        and res_strict_real_xo["synthetic_nodes"] == 0.0
+        and res_strict_real_xo["quality"] == 77.5
+        and res_capped["probes"] <= 3.0
+        and res_capped["quality"] <= 70.0,
+        f"xo_calls={len(xo_calls)} real_xo_q={res_strict_real_xo['quality']} cap_probes={res_capped['probes']} cap_q={res_capped['quality']}",
+    )
+
+    # 22c. Non-degenerate entropic_tau: high tau collapses ESS onto spike while low tau keeps broad batch
+    t_tau22 = DiscoveryTree(task="tau-nondeg", baseline_score=50.0, max_parallelism=3)
+    t_tau22.add(Node(id="root", parent_id=None, branch=-1, attempt=0, score=50.0))
+    t_tau22.add(Node(id="b0", parent_id="root", branch=0, attempt=1, score=55.0))
+    t_tau22.add(Node(id="b0_c", parent_id="b0", branch=0, attempt=2, score=56.0))
+    t_tau22.add(Node(id="b1", parent_id="root", branch=1, attempt=1, score=56.0))
+    t_tau22.add(Node(id="b1_c", parent_id="b1", branch=1, attempt=2, score=57.0))
+    t_tau22.add(Node(id="b2_spike", parent_id="root", branch=2, attempt=1, score=92.0))
+    t_tau22.add(Node(id="b2_c", parent_id="b2_spike", branch=2, attempt=2, score=95.0))
+    t_tau22.add(Node(id="b3_unopened", parent_id="root", branch=3, attempt=1, score=51.0))
+    w_tau22 = World(t_tau22, strict_real_only=True)
+    w_tau22.probe(["root", "root", "root"])
+    b_low_tau = LeanDAGPortfolio(beta=0.8, use_crossover=False, entropic_tau=0.2).batch(w_tau22)
+    b_high_tau = LeanDAGPortfolio(beta=0.8, use_crossover=False, entropic_tau=6.0).batch(w_tau22)
+    check(
+        "22c. entropic_tau is non-degenerate: high tau concentrates batch on spike vs broad low-tau batch",
+        len(b_low_tau) > len(b_high_tau)
+        and b_high_tau == ["b2_spike"]
+        and "b2_spike" in b_low_tau,
+        f"low_tau_batch={b_low_tau} high_tau_batch={b_high_tau}",
+    )
+
+    # 22d. Falsifier: real crossover NEVER amputates champion branch, and entropic_tau NEVER resurrects pruned branches
+    t_amp = DiscoveryTree(task="no-amputation", baseline_score=50.0, max_parallelism=3)
+    t_amp.add(Node(id="root", parent_id=None, branch=-1, attempt=0, score=50.0))
+    t_amp.add(Node(id="b0_a1", parent_id="root", branch=0, attempt=1, score=70.0, pass_mask=[1, 0]))
+    t_amp.add(Node(id="b0_a2", parent_id="b0_a1", branch=0, attempt=2, score=90.0, pass_mask=[1, 0]))
+    t_amp.add(Node(id="b1_a1", parent_id="root", branch=1, attempt=1, score=65.0, pass_mask=[0, 1]))
+    t_amp.add(Node(id="b1_a2", parent_id="b1_a1", branch=1, attempt=2, score=66.0, pass_mask=[0, 1]))
+
+    def _noop_xo_resolver(nu: Node, nv: Node) -> Node:
+        return Node(
+            id=f"noop_xo_{nu.id}_{nv.id}",
+            parent_id=nu.id,
+            branch=nu.branch,
+            attempt=max(nu.attempt, nv.attempt) + 1,
+            score=49.0,  # Below baseline dummy child
+            fail_class="ok",
+            pass_mask=[0, 0],
+            meta={"secondary_parent_id": nv.id, "is_crossover_child": True},
+        )
+
+    res_no_amp = replay(
+        t_amp,
+        LeanDAGPortfolio(beta=0.8, use_counterfactual=False, use_crossover=True),
+        strict_real_only=True,
+        crossover_resolver=_noop_xo_resolver,
+    )
+    check(
+        "22d. Falsifier: dummy crossover does NOT amputate champion branch b0_a1->b0_a2 under strict_real_only=True",
+        res_no_amp["quality"] == 90.0 and res_no_amp["synthetic_nodes"] == 0.0,
+        f"q={res_no_amp['quality']} probes={res_no_amp['probes']} synth={res_no_amp['synthetic_nodes']}",
+    )
+
+    # --- 23. Lean-DAG-RSI v9 Universal Idea Arena (racing.py + arena.py + OperatorBandit + CLI) ---
+    print("23. Lean-DAG-RSI v9 Universal Idea Arena (Racer, OperatorBandit, 3-Axis Brief, CLI):")
+    import subprocess
+    from arena import Arena, ArenaSpec, OperatorBandit, format_brief
+    from racing import RaceConfig, Racer
+
+    # 23a. Zero-Recompute Cache, Hard Budget Cap, and 0%-FNR Exact min/max Veto (both maximize=True & False)
+    seen_calls: Dict[str, List[int]] = {}
+
+    def _tracked_min_eval(cand: Tuple[str, np.ndarray], idxs: Sequence[int]) -> List[float]:
+        tag, arr = cand
+        seen_calls.setdefault(tag, []).extend(int(i) for i in idxs)
+        return [float(arr[i]) for i in idxs]
+
+    base_arr = np.full(100, 10.0, dtype=np.float64)
+    good_arr = np.full(100, 12.0, dtype=np.float64)
+    bad_arr = np.full(100, 15.0, dtype=np.float64)
+    bad_arr[0] = 5.0  # Violates min >= 10.0 immediately!
+    racer_min = Racer(_tracked_min_eval, RaceConfig(n_buckets=100, aggregation="min", maximize=True, seed=1))
+    inc_min = racer_min.eval_full(("inc", base_arr), cid="inc")
+    res_min = racer_min.race_batch(
+        [("good", ("good", good_arr)), ("bad", ("bad", bad_arr))],
+        incumbent=inc_min,
+        budget_left=1.5,
+    )
+    # Also test max with maximize=False (min-max): smaller max is better
+    racer_minmax = Racer(
+        lambda arr, idxs: [float(arr[i]) for i in idxs],
+        RaceConfig(n_buckets=100, aggregation="max", maximize=False, seed=2),
+    )
+    inc_mm = racer_minmax.eval_full(np.full(100, 10.0), cid="inc_mm")
+    bad_mm = np.full(100, 5.0)
+    bad_mm[0] = 15.0  # Violates max <= 10.0!
+    res_mm = racer_minmax.screen_one(("bad_mm", bad_mm), incumbent=inc_mm, budget_left=1.0)
+    no_recompute = all(len(v) == len(set(v)) for v in seen_calls.values())
+    check(
+        "23a. Racer enforces zero-recompute cache, hard budget cap, and 0%-FNR exact min/max veto (maximize=True & False)",
+        no_recompute
+        and res_min.cost_spent <= 1.5 + 1e-9
+        and res_min.winner is not None
+        and res_min.winner.cid == "good"
+        and res_min.winner.is_full
+        and res_mm.winner is None
+        and res_mm.traces[0].pruned_reason == "exact_extremal_veto"
+        and res_mm.cost_spent < 0.2,
+        f"no_recomp={no_recompute} cost_min={res_min.cost_spent:.3f} win={res_min.winner.cid if res_min.winner else None} mm_reason={res_mm.traces[0].pruned_reason} mm_cost={res_mm.cost_spent:.3f}",
+    )
+
+    # 23b. Mode A Batch-Racing saves >= 40% compute on M=80 mean task + Mode B screen_one rejects bad & passes good
+    rng_23b = np.random.default_rng(23)
+    base_vec = rng_23b.normal(10.0, 1.0, size=80)
+    cands_23b = [
+        (f"c{k}", base_vec + (0.6 if k == 5 else (-0.8 + 0.12 * k)))
+        for k in range(8)
+    ]
+    racer_mean = Racer(
+        lambda arr, idxs: [float(arr[i]) for i in idxs],
+        RaceConfig(n_buckets=80, aggregation="mean", maximize=True, keep_final=1, seed=9),
+    )
+    inc_23b = racer_mean.eval_full(base_vec, cid="base")
+    res_batch = racer_mean.race_batch(cands_23b, incumbent=None)
+    res_bad1 = racer_mean.screen_one(("worse", base_vec - 1.5), incumbent=inc_23b)
+    res_good1 = racer_mean.screen_one(("better", base_vec + 0.8), incumbent=inc_23b)
+    save_pct = res_batch.full_equiv_saved / 8.0
+    check(
+        "23b. Mode A Batch-Racing saves >=40% compute picking true best on M=80 mean task; Mode B screen_one rejects bad & passes good",
+        res_batch.winner is not None
+        and res_batch.winner.cid == "c5"
+        and save_pct >= 0.40
+        and res_bad1.winner is None
+        and res_bad1.traces[0].pruned_reason == "futility_veto"
+        and res_good1.winner is not None
+        and res_good1.winner.is_full,
+        f"winner={res_batch.winner.cid if res_batch.winner else None} save={100*save_pct:.1f}% bad_reason={res_bad1.traces[0].pruned_reason} good_full={res_good1.winner.is_full if res_good1.winner else False}",
+    )
+
+    # 23c. OperatorBandit per-arm discounting prevents failure amnesia on broken crossover
+    b_23c = OperatorBandit(arms=("mutate", "crossover"), gamma=0.85, seed=17)
+    # Initial 1-pull cold-start + 4 consecutive crossover failures
+    b_23c.update("mutate", gain=1.0, cost=1.0)
+    for _ in range(4):
+        b_23c.update("crossover", gain=0.0, cost=0.10)
+    # 15 consecutive mutate successes must NOT erase crossover's failures!
+    for _ in range(15):
+        b_23c.update("mutate", gain=0.5, cost=1.0)
+    xo_picks = sum(1 for _ in range(100) if b_23c.select(["mutate", "crossover"]) == "crossover")
+    check(
+        "23c. OperatorBandit per-arm discounting eliminates failure amnesia (broken crossover <= 15% picks after 15 mutate wins)",
+        xo_picks <= 15 and b_23c.fail["crossover"] >= 2.5,
+        f"xo_picks={xo_picks}/100 fail_xo={b_23c.fail['crossover']:.2f} succ_mut={b_23c.succ['mutate']:.2f}",
+    )
+
+    # 23d. Arena L0->L1->L2 end-to-end: BlindVaultGuard, exact_verify, ASCII Decision Brief, pool_dir load_pool safety
+    vault_calls_23d = [0]
+
+    def _vault_23d(cand: np.ndarray) -> Dict[str, Any]:
+        vault_calls_23d[0] += 1
+        return {"vault_score": float(-np.sum((cand - 0.5) ** 2)), "delta_vs_baseline": 0.25}
+
+    with tempfile.TemporaryDirectory(prefix="arena_v9_test_") as tmp_pool_23:
+        spec_23d = ArenaSpec(
+            task_name="v9:selftest/task",
+            baseline=np.zeros(3, dtype=np.float64),
+            directions={
+                "d_a": np.array([0.4, 0.0, 0.0]),
+                "d_b": np.array([0.0, 0.4, 0.4]),
+                "d_bad": np.array([-1.5, -1.5, -1.5]),
+            },
+            evaluate_slice=lambda c, idxs: [float(-((c[i % 3] - 0.5) ** 2)) for i in idxs],
+            n_buckets=30,
+            aggregation="mean",
+            maximize=True,
+            param_bounds=[(-2.0, 2.0)] * 3,
+            crossover=lambda u, v: 0.5 * (u.candidate + v.candidate),
+            blind_vault_eval=_vault_23d,
+            exact_verify=lambda c: (True, {"exact_ok": True}),
+        )
+        rep_23d = Arena(spec_23d, seed=5, pool_dir=tmp_pool_23).run(budget=10.0, batch_size=3, noise_probes=2)
+        brief_txt = format_brief(rep_23d)
+        loaded_23d = load_pool(task="v9:selftest/task", pool_dir=tmp_pool_23)
+        from tree import _safe as _safe_23d
+
+        brief_saved_23d = os.path.isfile(os.path.join(tmp_pool_23, _safe_23d("v9:selftest/task"), "_arena_brief.json"))
+        is_ascii = all(ord(ch) < 128 for ch in brief_txt)
+        check(
+            "23d. Arena L0->L1->L2 runs within budget, fires BlindVaultGuard once, sanitizes task_name path, emits ASCII brief, and keeps load_pool clean",
+            rep_23d["cost_spent"] <= 10.0 + 1e-6
+            and rep_23d["champion_delta"] > 0.0
+            and vault_calls_23d[0] == 1
+            and rep_23d["l2_audit"]["exact_verify"]["ok"] is True
+            and is_ascii
+            and brief_saved_23d
+            and len(loaded_23d) == 1,
+            f"cost={rep_23d['cost_spent']:.2f} delta={rep_23d['champion_delta']:+.4f} vault_calls={vault_calls_23d[0]} ascii={is_ascii} brief_saved={brief_saved_23d} trees={len(loaded_23d)}",
+        )
+
+    # 23e. CLI `dreamrsi.py arena --demo` & `--scaffold` execute cleanly
+    with tempfile.TemporaryDirectory(prefix="arena_cli_test_") as tmp_cli_23:
+        cli_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dreamrsi.py")
+        p_demo = subprocess.run(
+            [sys.executable, cli_script, "arena", "--demo", "--budget", "8"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        p_scaf = subprocess.run(
+            [sys.executable, cli_script, "arena", "--scaffold", "--dir", tmp_cli_23, "--task", "smoke_v9"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        scaf_file = os.path.join(tmp_cli_23, "arena_smoke_v9.py")
+        check(
+            "23e. CLI `dreamrsi.py arena --demo` and `--scaffold` execute cleanly with exit code 0",
+            p_demo.returncode == 0
+            and "ARENA v9 DECISION BRIEF" in p_demo.stdout
+            and p_scaf.returncode == 0
+            and os.path.isfile(scaf_file),
+            f"demo_rc={p_demo.returncode} scaf_rc={p_scaf.returncode} exists={os.path.isfile(scaf_file)}",
+        )
+
+    # 23f. Falsifier: Branch-and-Bound with keep_final=2 NEVER falsely prunes true #2 against #1
+    racer_bb2 = Racer(
+        lambda arr, idxs: [float(arr[i]) for i in idxs],
+        RaceConfig(n_buckets=100, aggregation="min", maximize=True, keep_final=2, seed=42),
+    )
+    a_best = np.full(100, 20.0)
+    a_weak = np.full(100, 18.0)
+    a_weak[99] = 5.0  # looks strong on Rung 0, collapses to 5.0 on full eval
+    a_true2 = np.full(100, 15.0)  # true #2 (15.0 < 20.0, but 15.0 > 5.0!)
+    res_bb2 = racer_bb2.race_batch([("s0", a_best), ("s1_trap", a_weak), ("s2_true2", a_true2)], incumbent=None)
+    surv_ids = [t.cid for t in res_bb2.survivors]
+    check(
+        "23f. Falsifier: exact Branch-and-Bound with keep_final=2 preserves true #2 (uses k-th bound, not #1 bound)",
+        surv_ids == ["s0", "s2_true2"] and all(t.is_full for t in res_bb2.survivors),
+        f"survivors={surv_ids} scores={[t.score for t in res_bb2.survivors]}",
+    )
+
     print()
     if FAILURES:
         print(f"RESULT: {len(FAILURES)} FAILED -> {FAILURES}")

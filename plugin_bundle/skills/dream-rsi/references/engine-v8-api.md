@@ -15,3 +15,16 @@ Disclosed technical reference for `dream-rsi`.
 - **Multi-Parent & AST Crossover:** `compute_hyper_crossover(tree, problem)`, `AstCodeSplicer().splice_parents(base_source, parent_sources, entry_func=..., bucket_inputs=..., parent_bucket_margins=...)`, `AstPolicySafetyGate.verify_source(code)`.
 - **Parameter Pruning & Spectral Lifting:** `prune_tunable_params(...)`, `prune_epistatic_gauss_newton(eval_buckets_fn, theta_opt, bounds=...)`, `evaluate_flat_plateau(eval_fn, theta_opt, bounds=..., rel_jitter=0.05, n_directions=20)`, `SpectralFrameLifter().detect_and_lift(task_name, theta_anchor, g_mat, m_buckets, j_mat=...)` ($\mathcal{O}(M^2 d + M^3)$ dual Gram fast path when $M < d$).
 - **Dual-Head Verification & Compact State:** `ActiveBoundarySynthesizer().synthesize_dual_head_verification(committee_fns, X_anchor, oracle_fn=...)`, `MutableSkillState(task).commit_cycle(tree, problem).to_dict()`.
+
+## 3. Arena v9 Compact Core API (`racing.py` + `arena.py`, stdlib + `numpy` only)
+- **Dual-Mode Multi-Fidelity `Racer` (`racing.py`):**
+  - `RaceConfig(n_buckets, aggregation="mean"|"min"|"max"|"sharpe", maximize=True, rungs=(), keep_final=1, eta=2.0, alpha=0.05, tol=0.0, hard_ceiling=1e6, seed=0)`
+  - `Racer(eval_slice, config).eval_full(candidate, cid="cand") -> EvalTrace`
+  - `Racer.race_batch(candidates, incumbent=None, budget_left=None) -> RaceResult` (Mode A: rotated stratified CRN Successive Halving + zero-recompute cache + exact Branch-and-Bound unanchored L0 for extremal `min`/`max` + hard budget cap)
+  - `Racer.screen_one(candidate, incumbent, budget_left=None) -> RaceResult` (Mode B: `K=1` multi-rung paired-CRN futility with exact FPC + geometric O'Brien-Fleming alpha split + `0%-FNR` exact extremal veto)
+- **Universal Idea Arena (`arena.py`):**
+  - `ArenaSpec(task_name, baseline, directions, evaluate_slice=None, n_buckets=1, evaluate_full=None, aggregation="mean", maximize=True, chronological=False, mutate=None, param_bounds=None, crossover=None, restart=None, blind_vault_eval=None, exact_verify=None)`
+  - `OperatorBandit(arms=("mutate", "crossover", "explore"), gamma=0.85, seed=0)` (per-arm discounting ONLY on pulled arm, discrete `+1.0` trials, scale-invariant efficiency normalization)
+  - `Arena(spec, seed=0, pool_dir=None).run(budget=24.0, batch_size=4, noise_probes=1) -> dict` (L0 screening -> L1 bandit+racing -> L2 `BlindVaultGuard` + `exact_verify` -> 3-Axis Decision Brief + `save_tree` + `_arena_brief.json`)
+  - `format_brief(report) -> str` (strictly ASCII Windows-safe summary)
+  - **CLI:** `python dreamrsi.py arena --demo [--budget 16]` and `python dreamrsi.py arena --scaffold --dir DIR --task NAME [--force]`

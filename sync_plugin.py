@@ -43,6 +43,8 @@ CORE_SCRIPT_FILES = (
     "spectral.py",
     "splicer.py",
     "boundary.py",
+    "racing.py",
+    "arena.py",
     "engine.py",
     "sleep_dag_rsi.py",
     "cartridge.py",
