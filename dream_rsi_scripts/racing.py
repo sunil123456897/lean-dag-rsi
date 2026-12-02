@@ -29,6 +29,7 @@ class RaceConfig:
     maximize: bool = True
     rungs: Tuple[float, ...] = ()
     keep_final: int = 1
+    keep_complementary: bool = False
     eta: float = 2.0
     alpha: float = 0.05
     tol: float = 0.0
@@ -149,6 +150,142 @@ def _tie_key(seed: int, race_id: int, rung: int, cid: str) -> float:
     return int.from_bytes(h[:8], "little") / float(1 << 64)
 
 
+def complementarity_metrics(
+    u: EvalTrace,
+    v: EvalTrace,
+    config: RaceConfig,
+    anchor_is_u: bool = False,
+) -> Dict[str, Any]:
+    """
+    Compute complementarity strictly over common cached buckets S_common.
+    When `anchor_is_u=True` (champion-anchored diagnostics & Decision Brief),
+    gains are measured strictly above `u`; when `False` (symmetric XO pair check),
+    the anchor is whichever trace has higher mean over S_common.
+    """
+    common = sorted(set(u.cached.keys()) & set(v.cached.keys()))
+    if not common:
+        return {"overlap_buckets": 0, "oracle_union_gain": 0.0, "se_union": 0.0, "v_beats_u_buckets": []}
+    u_o = np.array([_orient(u.cached[i], config.maximize) for i in common], dtype=np.float64)
+    v_o = np.array([_orient(v.cached[i], config.maximize) for i in common], dtype=np.float64)
+    if anchor_is_u:
+        anchor = u_o
+    else:
+        best_single_is_u = float(np.mean(u_o)) >= float(np.mean(v_o))
+        anchor = u_o if best_single_is_u else v_o
+    union_vec = np.maximum(u_o, v_o)
+    gains = union_vec - anchor
+    mean_gain = float(np.mean(gains))
+    se_gain = (float(np.std(gains, ddof=1)) / math.sqrt(len(common))) if len(common) >= 2 else 0.0
+    v_wins = [common[idx] for idx in range(len(common)) if v_o[idx] > u_o[idx] + 1e-12]
+    v_wins.sort(
+        key=lambda b_i: _orient(v.cached[b_i], config.maximize) - _orient(u.cached[b_i], config.maximize),
+        reverse=True,
+    )
+    return {
+        "overlap_buckets": len(common),
+        "oracle_union_gain": round(mean_gain, 6),
+        "se_union": round(se_gain, 6),
+        "v_beats_u_buckets": v_wins[:10],
+    }
+
+
+def complementarity_score(
+    leader: EvalTrace,
+    cand: EvalTrace,
+    indices: Sequence[int],
+    config: RaceConfig,
+) -> float:
+    """
+    Anti-garbage donor complementarity score on `indices` strictly anchored on `leader`.
+      - Extremal `min`/`max`: returns 0.0 (preserves exact 0%-FNR Branch-and-Bound).
+      - `mean` (k >= 8): requires win_count >= max(2, ceil(0.15*k)), LCB95(upside) > 0;
+        for non-flat leader (su > 1e-9): d_mean <= 2.5*g_mean, sv <= 3.0*su,
+        corr(u, v-u) < -0.05, returning `lcb / su`; for flat leader (su <= 1e-9):
+        d_mean <= 2.0*g_mean, returning `lcb / rmse`.
+      - `sharpe` (k >= 12): unit-vol Markowitz blend gain > 0.05 with rho < 0.95,
+        positive orthogonal residual alpha LCB95 > 0, and non-negative Sharpe if leader > 0.
+    """
+    if (
+        _is_exact_extremal(config)
+        or cand.pruned_reason == "nonfinite_blowup"
+        or leader.pruned_reason == "nonfinite_blowup"
+    ):
+        return 0.0
+    k = len(indices)
+    if config.aggregation == "mean":
+        if k < 8:
+            return 0.0
+        u_o = np.array([_orient(leader.cached[i], config.maximize) for i in indices], dtype=np.float64)
+        v_o = np.array([_orient(cand.cached[i], config.maximize) for i in indices], dtype=np.float64)
+        diff = v_o - u_o
+        g = np.maximum(0.0, diff)
+        d = np.maximum(0.0, -diff)
+        wins = int(np.sum(diff > 1e-12))
+        if wins < max(2, int(math.ceil(0.15 * float(k)))):
+            return 0.0
+        g_mean = float(np.mean(g))
+        g_se = float(np.std(g, ddof=1)) / math.sqrt(float(k))
+        lcb = g_mean - 2.0 * g_se
+        if lcb <= 1e-12:
+            return 0.0
+        d_mean = float(np.mean(d))
+        su = float(np.std(u_o, ddof=1))
+        sv = float(np.std(v_o, ddof=1))
+        sd_diff = float(np.std(diff, ddof=1))
+        if su > 1e-9:
+            if d_mean > 2.5 * g_mean + 1e-12:
+                return 0.0
+            if sv > 3.0 * su + 1e-12:
+                return 0.0
+            if sd_diff <= 1e-12:
+                return 0.0
+            corr_ud = float(np.corrcoef(u_o, diff)[0, 1])
+            if not math.isfinite(corr_ud) or corr_ud >= -0.05:
+                return 0.0
+            return lcb / su
+        if d_mean > 2.0 * g_mean + 1e-12:
+            return 0.0
+        rmse = math.sqrt(float(np.mean(diff * diff)))
+        if rmse <= 1e-12:
+            return 0.0
+        return lcb / rmse
+
+    if config.aggregation == "sharpe":
+        if k < 12:
+            return 0.0
+        u_o = np.array([_orient(leader.cached[i], config.maximize) for i in indices], dtype=np.float64)
+        v_o = np.array([_orient(cand.cached[i], config.maximize) for i in indices], dtype=np.float64)
+        su_std = float(np.std(u_o, ddof=1))
+        sv_std = float(np.std(v_o, ddof=1))
+        if su_std <= 1e-9 or sv_std <= 1e-9:
+            return 0.0
+        u_n = u_o / su_std
+        v_n = v_o / sv_std
+        s_u = float(np.mean(u_n))
+        s_v = float(np.mean(v_n))
+        if s_u > 0.0 and s_v <= 0.0:
+            return 0.0
+        rho = float(np.corrcoef(u_n, v_n)[0, 1])
+        if not math.isfinite(rho) or rho >= 0.95:
+            return 0.0
+        blend = 0.5 * (u_n + v_n)
+        b_std = float(np.std(blend, ddof=1))
+        if b_std <= 1e-9:
+            return 0.0
+        s_blend = float(np.mean(blend)) / b_std
+        gain = s_blend - s_u
+        if gain <= 0.05:
+            return 0.0
+        resid = v_n - rho * u_n
+        r_mean = float(np.mean(resid))
+        r_se = float(np.std(resid, ddof=1)) / math.sqrt(float(k))
+        if r_mean - 2.0 * r_se <= 0.0:
+            return 0.0
+        return gain
+
+    return 0.0
+
+
 class Racer:
     """
     Stateful multi-fidelity racer. Rotates stratified CRN permutations across
@@ -234,6 +371,7 @@ class Racer:
             raw_out = self.eval_slice(trace.candidate, missing)
             if len(raw_out) != len(missing):
                 raise ValueError(f"eval_slice returned {len(raw_out)} values for {len(missing)} indices")
+            staged: Dict[int, float] = {}
             for idx, val in zip(missing, raw_out):
                 fv = float(val)
                 if not math.isfinite(fv):
@@ -241,8 +379,11 @@ class Racer:
                 if incumbent is not None and idx in incumbent.cached:
                     if abs(fv - float(incumbent.cached[idx])) > self.config.hard_ceiling:
                         raise ValueError("hard_ceiling blowup")
-                trace.cached[idx] = fv
-        except Exception:
+                staged[idx] = fv
+            trace.cached.update(staged)
+        except Exception as exc:
+            if getattr(exc, "_arena_fatal_config_error", False):
+                raise
             trace.cost = min(1.0, trace.cost + delta_cost)
             trace.pruned_reason = "nonfinite_blowup"
             trace.score = float("-inf") if self.config.maximize else float("inf")
@@ -252,6 +393,77 @@ class Racer:
         vals = [trace.cached[int(i)] for i in target_indices]
         trace.score = aggregate_scores(vals, self.config)
         return delta_cost
+
+    def _eval_traces_batch(
+        self,
+        traces: Sequence[EvalTrace],
+        target_indices: Sequence[int],
+        incumbent: Optional[EvalTrace],
+    ) -> float:
+        """
+        Evaluate missing buckets for a batch of traces. Uses optional duck-typed
+        `eval_slice.eval_many` when available (enabling cross-candidate parallelism
+        even for `n_buckets == 1` while keeping `Racer` pure & I/O-free).
+        """
+        eval_many = getattr(self.eval_slice, "eval_many", None)
+        if len(traces) <= 1 or eval_many is None:
+            total = 0.0
+            for t in traces:
+                total += self._eval_missing(t, target_indices, incumbent)
+            return total
+
+        n = max(1, int(self.config.n_buckets))
+        work_traces: List[Tuple[EvalTrace, List[int]]] = []
+        for t in traces:
+            missing = [int(i) for i in target_indices if int(i) not in t.cached]
+            if not missing:
+                vals = [t.cached[int(i)] for i in target_indices]
+                t.score = aggregate_scores(vals, self.config)
+            else:
+                work_traces.append((t, missing))
+
+        if not work_traces:
+            return 0.0
+
+        batch_out = eval_many([(t.candidate, missing) for t, missing in work_traces])
+        total_cost = 0.0
+        for (trace, missing), (raw_out, exc) in zip(work_traces, batch_out):
+            delta_cost = len(missing) / float(n)
+            total_cost += delta_cost
+            if exc is not None:
+                if getattr(exc, "_arena_fatal_config_error", False):
+                    raise exc
+                trace.cost = min(1.0, trace.cost + delta_cost)
+                trace.pruned_reason = "nonfinite_blowup"
+                trace.score = float("-inf") if self.config.maximize else float("inf")
+                continue
+            try:
+                if raw_out is None or len(raw_out) != len(missing):
+                    raise ValueError(
+                        f"eval_slice returned {0 if raw_out is None else len(raw_out)} values for {len(missing)} indices"
+                    )
+                staged_b: Dict[int, float] = {}
+                for idx, val in zip(missing, raw_out):
+                    fv = float(val)
+                    if not math.isfinite(fv):
+                        raise ValueError("non-finite bucket score")
+                    if incumbent is not None and idx in incumbent.cached:
+                        if abs(fv - float(incumbent.cached[idx])) > self.config.hard_ceiling:
+                            raise ValueError("hard_ceiling blowup")
+                    staged_b[idx] = fv
+                trace.cached.update(staged_b)
+            except Exception as val_exc:
+                if getattr(val_exc, "_arena_fatal_config_error", False):
+                    raise
+                trace.cost = min(1.0, trace.cost + delta_cost)
+                trace.pruned_reason = "nonfinite_blowup"
+                trace.score = float("-inf") if self.config.maximize else float("inf")
+                continue
+
+            trace.cost = min(1.0, len(trace.cached) / float(n))
+            vals = [trace.cached[int(i)] for i in target_indices]
+            trace.score = aggregate_scores(vals, self.config)
+        return total_cost
 
     def _passes_incumbent_veto(
         self,
@@ -402,8 +614,8 @@ class Racer:
         else:
             entered = list(traces)
 
+        cost_spent += self._eval_traces_batch(entered, s0, incumbent=None)
         for t in entered:
-            cost_spent += self._eval_missing(t, s0, incumbent=None)
             t.rung_reached = 1
 
         valid = [t for t in entered if t.pruned_reason is None]
@@ -528,10 +740,9 @@ class Racer:
                         t.pruned_reason = "budget_cap"
                     active = active[:max_afford]
 
+            cost_spent += self._eval_traces_batch(active, slice_r, incumbent)
             next_active: List[EvalTrace] = []
             for t in active:
-                dc = self._eval_missing(t, slice_r, incumbent)
-                cost_spent += dc
                 t.rung_reached = r_idx + 1
                 if t.pruned_reason is not None:
                     continue
@@ -571,9 +782,56 @@ class Racer:
                 else:
                     n_keep = max(keep_floor, int(math.ceil(len(next_active) / max(1.1, self.config.eta))))
                     n_keep = min(len(next_active), n_keep)
-                for dropped in next_active[n_keep:]:
-                    dropped.pruned_reason = "halved"
-                active = next_active[:n_keep]
+
+                kept = list(next_active[:n_keep])
+                dropped = list(next_active[n_keep:])
+
+                # Complementarity-aware L0 donor preservation (mean/sharpe only, never extremal min/max)
+                if (
+                    not has_inc
+                    and self.config.keep_complementary
+                    and self.config.keep_final >= 2
+                    and not _is_exact_extremal(self.config)
+                    and len(next_active) > 1
+                ):
+                    leader = next_active[0]
+                    if r_idx < n_rungs - 2 and len(kept) >= 2 and dropped:
+                        max_kept_comp = max(
+                            (complementarity_score(leader, c, slice_r, self.config) for c in kept[1:]),
+                            default=0.0,
+                        )
+                        best_drop: Optional[EvalTrace] = None
+                        best_drop_sc = 0.0
+                        for c in dropped:
+                            sc = complementarity_score(leader, c, slice_r, self.config)
+                            if sc > best_drop_sc + 1e-12:
+                                best_drop_sc = sc
+                                best_drop = c
+                        if (
+                            best_drop is not None
+                            and best_drop_sc > max(max_kept_comp, 0.0) + 1e-12
+                            and not self._is_statistically_tied(leader, kept[-1], slice_r)
+                        ):
+                            kept[-1] = best_drop
+                    elif r_idx == n_rungs - 2:
+                        best_donor: Optional[EvalTrace] = None
+                        best_donor_sc = 0.0
+                        for c in next_active[1:]:
+                            sc = complementarity_score(leader, c, slice_r, self.config)
+                            if sc > best_donor_sc + 1e-12:
+                                best_donor_sc = sc
+                                best_donor = c
+                        if best_donor is not None and all(id(best_donor) != id(k_tr) for k_tr in kept):
+                            if len(kept) >= 2 and not self._is_statistically_tied(leader, kept[-1], slice_r):
+                                kept[-1] = best_donor
+                            elif len(kept) < min(len(next_active), keep_floor + 2):
+                                kept.append(best_donor)
+
+                kept_ids = {id(t) for t in kept}
+                for cand_t in next_active:
+                    if id(cand_t) not in kept_ids:
+                        cand_t.pruned_reason = "halved"
+                active = kept
 
         survivors = [t for t in active if t.is_full]
         winner = survivors[0] if survivors else None

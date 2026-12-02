@@ -829,6 +829,7 @@ def cmd_arena(args: argparse.Namespace) -> int:
                 n_buckets=N_BUCKETS,
                 aggregation="mean",       # "mean" | "min" | "max" | "sharpe"
                 maximize=True,
+                # bucket_labels=[f"case_{{i}}" for i in range(N_BUCKETS)],  # Optional labels for Diagnostic Bridge
                 # L1 (optional): uncomment to unlock Bandit + Online Headroom Racing
                 # mutate=lambda c, rng: {{"x": float(c["x"] + rng.normal(0.0, 0.08))}},
                 # crossover=lambda u, v: {{"x": 0.5 * (u.candidate["x"] + v.candidate["x"])}},
@@ -838,7 +839,8 @@ def cmd_arena(args: argparse.Namespace) -> int:
             )
 
             if __name__ == "__main__":
-                report = Arena(spec, seed=42).run(budget=24.0)
+                # Pass cache_dir="./.arena_cache" for crash-safe resume & max_workers=4 for parallel eval
+                report = Arena(spec, seed=42).run(budget=24.0, max_workers=1)
                 print(format_brief(report))
             '''
         )
@@ -875,7 +877,15 @@ def cmd_arena(args: argparse.Namespace) -> int:
         crossover=lambda u, v: 0.5 * (u.candidate + v.candidate),
         exact_verify=lambda c: (bool(np.all(np.isfinite(c))), {"norm": round(float(np.linalg.norm(c)), 4)}),
     )
-    rep = Arena(spec, seed=7, pool_dir=args.pool).run(budget=float(args.budget))
+    rep = Arena(
+        spec,
+        seed=7,
+        pool_dir=args.pool,
+        cache_dir=getattr(args, "cache_dir", None),
+    ).run(
+        budget=float(args.budget),
+        max_workers=max(1, int(getattr(args, "workers", 1))),
+    )
     print(format_brief(rep))
     return 0
 
@@ -964,6 +974,8 @@ def main(argv: list | None = None) -> int:
     ar_sub.add_argument("--dir", default=".", help="target directory for --scaffold")
     ar_sub.add_argument("--task", default="arena_demo", help="task name")
     ar_sub.add_argument("--budget", type=float, default=16.0, help="compute budget in full-eval equivalents")
+    ar_sub.add_argument("--workers", type=int, default=1, help="parallel workers for bucket/batch evaluation")
+    ar_sub.add_argument("--cache-dir", default=None, help="directory for SQLite WAL bucket cache and resume")
     ar_sub.add_argument("--force", action="store_true", help="overwrite existing template file")
     ar_sub.set_defaults(func=cmd_arena)
 

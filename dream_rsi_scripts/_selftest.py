@@ -44,6 +44,16 @@ from loop import candidates_from_specs, parse_proposal
 FAILURES = []
 
 
+def _selftest_v91_picklable_eval(cand, idxs):
+    """Top-level picklable slice evaluator for Windows spawn ProcessPoolExecutor parity tests."""
+    return [float(-((float(cand[int(i) % len(cand)]) - (0.4 + 0.1 * (int(i) % 3))) ** 2)) for i in idxs]
+
+
+def _selftest_v91_full_eval(cand):
+    """Top-level picklable scalar evaluator for `evaluate_full` + `ProcessPoolExecutor` test."""
+    return float(-sum((float(x) - 0.5) ** 2 for x in cand))
+
+
 def check(label: str, condition: bool, detail: str = "") -> None:
     mark = "PASS" if condition else "FAIL"
     print(f"  [{mark}] {label}" + (f" -- {detail}" if detail else ""))
@@ -3009,6 +3019,518 @@ def main() -> int:
         "23f. Falsifier: exact Branch-and-Bound with keep_final=2 preserves true #2 (uses k-th bound, not #1 bound)",
         surv_ids == ["s0", "s2_true2"] and all(t.is_full for t in res_bb2.survivors),
         f"survivors={surv_ids} scores={[t.score for t in res_bb2.survivors]}",
+    )
+
+    # --- 24. Lean-DAG-RSI v9.1 Battle-Ready Arena (Diagnostics, Complementarity L0, Parallel & SQLite Cache/Resume) ---
+    print("24. Lean-DAG-RSI v9.1 Battle-Ready Arena (Diagnostic Bridge, L0 Donor Preservation, Parallel Parity & SQLite WAL Resume):")
+    from cache import ExecutorSerializationError
+    from racing import EvalTrace, complementarity_score
+
+    # 24a. Diagnostic Bridge + Cyrillic ASCII safety + hard blind spot ranking
+    # Buckets 0..9: regA (base=-5, d_a=+1, d_b=-8)
+    # Buckets 10..19: regB (base=-5, d_a=-6 [regression vs base!], d_b=+0.5)
+    # Buckets 20..24: hard dead blind spots (base=-20, d_a=-20, d_b=-20)
+    # Buckets 25..29: easy saturated ties (base=0, d_a=0, d_b=0)
+    def _eval_24a(cand: str, idxs: Sequence[int]) -> List[float]:
+        out = []
+        for i in idxs:
+            if i < 10:
+                out.append(1.0 if cand == "d_a" else (-8.0 if cand == "d_b" else -5.0))
+            elif i < 20:
+                out.append(-6.0 if cand == "d_a" else (0.5 if cand == "d_b" else -5.0))
+            elif i < 25:
+                out.append(-20.0)
+            else:
+                out.append(0.0)
+        return out
+
+    cyr_labels = [f"режим_{i}" for i in range(30)]
+    with tempfile.TemporaryDirectory(prefix="arena_v91_24a_") as tmp_24a:
+        spec_24a = ArenaSpec(
+            task_name="тест:арена/v9.1",
+            baseline="base",
+            directions={"d_a": "d_a", "d_b": "d_b"},
+            evaluate_slice=_eval_24a,
+            n_buckets=30,
+            aggregation="mean",
+            maximize=True,
+            bucket_labels=cyr_labels,
+            crossover=lambda u, v: "d_a",  # keeps both directions at 100% in L0
+        )
+        rep_24a = Arena(spec_24a, seed=11, pool_dir=tmp_24a).run(budget=3.5)
+        diag_24a = rep_24a["diagnostics"]
+        brief_24a = format_brief(rep_24a)
+        is_ascii_24a = all(ord(ch) < 128 for ch in brief_24a)
+        top_donor_24a = diag_24a["top_donors"][0] if diag_24a["top_donors"] else None
+        hardest_dead_24a = diag_24a["dead_buckets"]["hardest"]
+        from tree import _safe as _safe_24a
+
+        brief_json_path_24a = os.path.join(tmp_24a, _safe_24a("тест:арена/v9.1"), "_arena_brief.json")
+        with open(brief_json_path_24a, "r", encoding="utf-8") as fh_24a:
+            saved_24a = json.load(fh_24a)
+        check(
+            "24a. Diagnostic Bridge exposes champion worst/regressions, donor bucket wins, hard-first dead_buckets, JSON persistence & strict ASCII",
+            is_ascii_24a
+            and "Diagnostics:" in brief_24a
+            and rep_24a["champion_id"] == "d_a"
+            and len(diag_24a["champion_worst_buckets"]) == 5
+            and len(diag_24a["champion_regressions"]) == 5
+            and top_donor_24a is not None
+            and top_donor_24a["donor_id"] == "d_b"
+            and top_donor_24a["oracle_union_gain"] > 0.0
+            and all(10 <= b["bucket"] < 20 and b["label"].startswith("режим_") for b in top_donor_24a["top_buckets"])
+            and diag_24a["dead_buckets"]["count"] == 10
+            and all(20 <= b["bucket"] < 25 for b in hardest_dead_24a[:5])
+            and "diagnostics" in saved_24a,
+            f"champ={rep_24a['champion_id']} ascii={is_ascii_24a} donor={top_donor_24a['donor_id'] if top_donor_24a else None} dead={diag_24a['dead_buckets']['count']} hardest5={[b['bucket'] for b in hardest_dead_24a[:5]]}",
+        )
+
+    # 24b. Complementarity-Aware L0 rescues true specialist, rejects high-variance garbage,
+    #      enforces Sharpe Markowitz (rejects 2x leverage clone), and preserves 0%-FNR min/max
+    # 80 buckets: 0..47 Regime A (60%), 48..79 Regime B (40%)
+    # d0 (pos-regime): 0 on A, -10 on B -> mean = -4.0
+    # d1 (clone of d0): -0.2 on A, -10.2 on B -> mean = -4.2 (#2 by mean!)
+    # d2 (compromise): -3.2 on A, -7.0 on B -> mean = -4.72 (#3 by mean!)
+    # d3 (neg-regime specialist): -10.5 on A, 0.0 on B -> mean = -6.3 (#4-5 by mean, huge union gain!)
+    # d4 (high-variance catastrophic garbage): alternating -120 on A, +1 on B -> mean = -71.6 (mean(d) >> 3*mean(g))
+    # d5..d7 (weak): -6.0, -7.5, -8.5 everywhere
+    vec_24b: Dict[str, np.ndarray] = {}
+    idx_a = np.arange(80) < 48
+    vec_24b["d0_pos"] = np.where(idx_a, 0.0, -10.0)
+    vec_24b["d1_clone"] = np.where(idx_a, -0.2, -10.2)
+    vec_24b["d2_comp"] = np.where(idx_a, -3.2, -7.0)
+    vec_24b["d3_neg_spec"] = np.where(idx_a, -10.5, 0.0)
+    vec_24b["d4_hv_garbage"] = np.where(idx_a, -120.0, 1.0)
+    vec_24b["d5_weak"] = np.full(80, -6.0)
+    vec_24b["d6_weak"] = np.full(80, -7.5)
+    vec_24b["d7_weak"] = np.full(80, -8.5)
+    cands_24b = list(vec_24b.items())
+    r_no_comp = Racer(
+        lambda arr, idxs: [float(arr[i]) for i in idxs],
+        RaceConfig(n_buckets=80, aggregation="mean", maximize=True, keep_final=2, keep_complementary=False, seed=19),
+    )
+    r_with_comp = Racer(
+        lambda arr, idxs: [float(arr[i]) for i in idxs],
+        RaceConfig(n_buckets=80, aggregation="mean", maximize=True, keep_final=2, keep_complementary=True, seed=19),
+    )
+    surv_no_comp = [t.cid for t in r_no_comp.race_batch(cands_24b, incumbent=None).survivors]
+    surv_with_comp = [t.cid for t in r_with_comp.race_batch(cands_24b, incumbent=None).survivors]
+
+    # Sharpe Markowitz check: 2x leverage clone -> 0.0; orthogonal positive-Sharpe diversifier -> > 0.05
+    rng_sh = np.random.default_rng(2026)
+    u_ret = rng_sh.normal(0.15, 1.0, size=60)
+    v_clone = 2.0 * u_ret
+    v_orth = rng_sh.normal(0.25, 1.0, size=60)
+    # Orthogonalize v_orth against u_ret for clean deterministic test
+    v_orth = v_orth - (np.dot(v_orth, u_ret) / np.dot(u_ret, u_ret)) * u_ret + 0.35
+    cfg_sh = RaceConfig(n_buckets=60, aggregation="sharpe", maximize=True, keep_final=2, keep_complementary=True)
+    tr_u = EvalTrace("u", None, 60, cached={i: float(u_ret[i]) for i in range(60)})
+    tr_cl = EvalTrace("cl", None, 60, cached={i: float(v_clone[i]) for i in range(60)})
+    tr_or = EvalTrace("or", None, 60, cached={i: float(v_orth[i]) for i in range(60)})
+    sh_clone_sc = complementarity_score(tr_u, tr_cl, list(range(60)), cfg_sh)
+    sh_orth_sc = complementarity_score(tr_u, tr_or, list(range(60)), cfg_sh)
+
+    # Exact min/max with keep_complementary=True MUST remain 100% exact Branch-and-Bound
+    r_mm_comp = Racer(
+        lambda arr, idxs: [float(arr[i]) for i in idxs],
+        RaceConfig(n_buckets=100, aggregation="min", maximize=True, keep_final=2, keep_complementary=True, seed=42),
+    )
+    surv_mm_comp = [t.cid for t in r_mm_comp.race_batch([("s0", a_best), ("s1_trap", a_weak), ("s2_true2", a_true2)], incumbent=None).survivors]
+
+    # Skeptic Falsifier A: u=0 clean specialist vs losing N(-15, 50) HV noise, 2-regime u+N(0,50) blocked,
+    # and Arena on sharpe with 2x leverage clone must NOT tag clone COMPLEMENTARY or list in top_donors
+    k_fa = 44
+    tr_u0 = EvalTrace("u0", None, k_fa, cached={i: 0.0 for i in range(k_fa)})
+    tr_sp0 = EvalTrace("sp0", None, k_fa, cached={i: (2.0 if i < int(0.4 * k_fa) else -1.0) for i in range(k_fa)})
+    nb_fa = np.random.default_rng(2026).normal(-15.0, 50.0, size=k_fa)
+    tr_nb0 = EvalTrace("nb0", None, k_fa, cached={i: float(nb_fa[i]) for i in range(k_fa)})
+    cfg_fa = RaceConfig(n_buckets=k_fa, aggregation="mean", maximize=True, keep_final=2, keep_complementary=True)
+    sc_sp0 = complementarity_score(tr_u0, tr_sp0, list(range(k_fa)), cfg_fa)
+    sc_nb0 = complementarity_score(tr_u0, tr_nb0, list(range(k_fa)), cfg_fa)
+
+    tr_reg_u = EvalTrace("ru", None, k_fa, cached={i: (0.0 if i < int(0.6 * k_fa) else -10.0) for i in range(k_fa)})
+    hv_sym_noise = np.random.default_rng(77).normal(0.0, 50.0, size=k_fa)
+    tr_reg_hv = EvalTrace("rhv", None, k_fa, cached={i: float(tr_reg_u.cached[i] + hv_sym_noise[i]) for i in range(k_fa)})
+    sc_reg_hv = complementarity_score(tr_reg_u, tr_reg_hv, list(range(k_fa)), cfg_fa)
+
+    spec_sh_clone = ArenaSpec(
+        task_name="v91_sharpe_clone_guard",
+        baseline=np.zeros(60, dtype=np.float64),
+        directions={"d_base_sh": u_ret, "d_2x_clone": v_clone},
+        evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+        n_buckets=60,
+        aggregation="sharpe",
+        maximize=True,
+    )
+    rep_sh_clone = Arena(spec_sh_clone, seed=9).run(budget=4.0)
+    clone_tags = {d["direction_id"]: d["tag"] for d in rep_sh_clone["directions"]}
+    clone_in_donors = any(d["donor_id"] == "d_2x_clone" for d in rep_sh_clone["diagnostics"]["top_donors"])
+
+    check(
+        "24b. Complementarity-aware L0 rescues specialist & blocks HV noise/garbage, rejects 2x Sharpe clones across Racer+Arena, and keeps 0%-FNR min/max exact",
+        surv_no_comp == ["d0_pos", "d1_clone"]
+        and "d0_pos" in surv_with_comp
+        and "d3_neg_spec" in surv_with_comp
+        and "d4_hv_garbage" not in surv_with_comp
+        and sc_sp0 > sc_nb0
+        and sc_reg_hv == 0.0
+        and sh_clone_sc == 0.0
+        and sh_orth_sc > 0.05
+        and clone_tags.get("d_2x_clone") != "COMPLEMENTARY"
+        and not clone_in_donors
+        and surv_mm_comp == ["s0", "s2_true2"],
+        f"no_comp={surv_no_comp} with_comp={surv_with_comp} sp0={sc_sp0:.3f}>nb0={sc_nb0:.3f} reg_hv={sc_reg_hv:.3f} sh_clone={sh_clone_sc:.4f} sh_orth={sh_orth_sc:.4f} clone_donor={clone_in_donors} mm={surv_mm_comp}",
+    )
+
+    # 24c. Parallel Parity (max_workers=1 vs thread(4) vs process(4)), evaluate_full process pool, & ExecutorSerializationError
+    spec_24c = ArenaSpec(
+        task_name="v91_parallel_parity",
+        baseline=np.zeros(4, dtype=np.float64),
+        directions={
+            "d0": np.array([0.3, 0.0, 0.0, 0.0]),
+            "d1": np.array([0.0, 0.4, 0.0, 0.0]),
+            "d2": np.array([0.0, 0.0, 0.5, 0.0]),
+            "d3": np.array([-0.5, -0.5, -0.5, -0.5]),
+        },
+        evaluate_slice=_selftest_v91_picklable_eval,
+        n_buckets=40,
+        aggregation="mean",
+        maximize=True,
+        param_bounds=[(-1.5, 1.5)] * 4,
+        crossover=lambda u, v: 0.5 * (u.candidate + v.candidate),
+    )
+    rep_w1 = Arena(spec_24c, seed=31).run(budget=12.0, batch_size=4, max_workers=1)
+    rep_th = Arena(spec_24c, seed=31).run(budget=12.0, batch_size=4, max_workers=4, executor="thread")
+    rep_pr = Arena(spec_24c, seed=31).run(budget=12.0, batch_size=4, max_workers=4, executor="process")
+
+    spec_full_24c = ArenaSpec(
+        task_name="v91_full_proc",
+        baseline=[0.0, 0.0],
+        directions={"a": [0.4, 0.4], "b": [0.5, 0.5], "c": [-1.0, -1.0]},
+        evaluate_full=_selftest_v91_full_eval,
+        maximize=True,
+    )
+    rep_full_pr = Arena(spec_full_24c, seed=3).run(budget=5.0, max_workers=2, executor="process")
+
+    raised_ser_err = False
+    try:
+        bad_spec_24c = ArenaSpec(
+            task_name="v91_unpicklable",
+            baseline=0.0,
+            directions={"a": 1.0},
+            evaluate_slice=lambda c, idxs: [float(c) for _ in idxs],
+            n_buckets=10,
+        )
+        Arena(bad_spec_24c, seed=1).run(budget=3.0, max_workers=2, executor="process")
+    except ExecutorSerializationError:
+        raised_ser_err = True
+
+    dirs_w1 = [(d["direction_id"], d["proven_quality"]["score"]) for d in rep_w1["directions"]]
+    dirs_th = [(d["direction_id"], d["proven_quality"]["score"]) for d in rep_th["directions"]]
+    dirs_pr = [(d["direction_id"], d["proven_quality"]["score"]) for d in rep_pr["directions"]]
+    check(
+        "24c. Parallel execution (max_workers=1 vs thread(4) vs process(4)) is bit-for-bit identical, evaluate_full works in ProcessPool, and lambdas raise ExecutorSerializationError",
+        rep_w1["champion_score"] == rep_th["champion_score"] == rep_pr["champion_score"]
+        and rep_w1["champion_id"] == rep_th["champion_id"] == rep_pr["champion_id"]
+        and rep_w1["cost_spent"] == rep_th["cost_spent"] == rep_pr["cost_spent"]
+        and dirs_w1 == dirs_th == dirs_pr
+        and rep_full_pr["champion_id"] == "b"
+        and raised_ser_err,
+        f"w1={rep_w1['champion_score']} th={rep_th['champion_score']} pr={rep_pr['champion_score']} full_champ={rep_full_pr['champion_id']} ser_err={raised_ser_err}",
+    )
+
+    # 24d. Disk BucketCache, Crash-Safe Replay-via-Cache Resume, cache_version invalidation, uncacheable bypass & Windows cleanup
+    call_counter_24d = [0]
+
+    def _counted_eval_24d(cand: np.ndarray, idxs: Sequence[int]) -> List[float]:
+        call_counter_24d[0] += len(idxs)
+        return _selftest_v91_picklable_eval(cand, idxs)
+
+    spec_24d = ArenaSpec(
+        task_name="v91_resume_test",
+        baseline=np.zeros(4, dtype=np.float64),
+        directions={
+            "d0": np.array([0.3, 0.0, 0.0, 0.0]),
+            "d1": np.array([0.0, 0.4, 0.0, 0.0]),
+            "d2": np.array([0.0, 0.0, 0.5, 0.0]),
+            "d3": np.array([-0.5, -0.5, -0.5, -0.5]),
+        },
+        evaluate_slice=_counted_eval_24d,
+        n_buckets=40,
+        aggregation="mean",
+        maximize=True,
+        param_bounds=[(-1.5, 1.5)] * 4,
+        crossover=lambda u, v: 0.5 * (u.candidate + v.candidate),
+    )
+    call_counter_24d[0] = 0
+    rep_ref_16 = Arena(spec_24d, seed=77).run(budget=16.0, batch_size=4)
+    ref_calls = call_counter_24d[0]
+
+    cleanup_ok_24d = False
+    with tempfile.TemporaryDirectory(prefix="arena_v91_cache_") as tmp_cache_24d:
+        call_counter_24d[0] = 0
+        _ = Arena(spec_24d, seed=77, cache_dir=tmp_cache_24d, cache_version="v1").run(budget=10.0, batch_size=4)
+        call_counter_24d[0] = 0
+        rep_resumed_16 = Arena(spec_24d, seed=77, cache_dir=tmp_cache_24d, cache_version="v1").run(budget=16.0, batch_size=4)
+        resumed_calls = call_counter_24d[0]
+
+        rep_v2_inv = Arena(spec_24d, seed=77, cache_dir=tmp_cache_24d, cache_version="v2").run(budget=6.0, batch_size=4)
+
+        # Uncacheable lambda candidates must safely bypass cache with zero poisoning
+        spec_unc = ArenaSpec(
+            task_name="v91_uncacheable_cands",
+            baseline=lambda i: 0.0,
+            directions={"f_hi": lambda i: 5.0, "f_lo": lambda i: -5.0},
+            evaluate_slice=lambda fn, idxs: [float(fn(i)) for i in idxs],
+            n_buckets=20,
+        )
+        rep_unc = Arena(spec_unc, seed=1, cache_dir=tmp_cache_24d).run(budget=4.0)
+
+        # Structured NumPy array with object fields & NamedTuple subclass must safely bypass cache (return None)
+        from collections import namedtuple
+        from cache import EvalRuntime, canonical_candidate_hash
+
+        struct_obj_arr = np.array([(1, "x" * 50)], dtype=[("k", "i8"), ("v", "O")])
+        NtCand = namedtuple("NtCand", ["x"])
+        struct_hash_none = canonical_candidate_hash(struct_obj_arr) is None
+        nt_hash_none = canonical_candidate_hash(NtCand(1)) is None
+
+        # EvalRuntime.__enter__ must close BucketCache on pool constructor failure (no WAL leak!)
+        rt_leak_closed = False
+        with tempfile.TemporaryDirectory(prefix="arena_v91_leak_") as td_leak:
+            rt_bad = EvalRuntime(
+                _selftest_v91_picklable_eval,
+                "leak_chk",
+                4,
+                cache_dir=td_leak,
+                max_workers=64 if os.name == "nt" else 10**7,
+                executor="process",
+            )
+            try:
+                rt_bad.__enter__()
+            except (ValueError, OSError):
+                rt_leak_closed = rt_bad.cache is None
+            else:
+                rt_bad.__exit__(None, None, None)
+                rt_leak_closed = True
+
+        cleanup_ok_24d = True
+
+    check(
+        "24d. BucketCache Replay-via-Cache resume is bit-for-bit identical, respects cache_version, bypasses uncacheable/struct-obj/NamedTuple, closes WAL on pool error & cleans up on Windows",
+        rep_resumed_16["champion_score"] == rep_ref_16["champion_score"]
+        and rep_resumed_16["champion_id"] == rep_ref_16["champion_id"]
+        and rep_resumed_16["cost_spent"] == rep_ref_16["cost_spent"]
+        and rep_resumed_16["cache_stats"]["hits"] > 0
+        and resumed_calls < ref_calls
+        and rep_v2_inv["cache_stats"]["hits"] == 0
+        and rep_unc["cache_stats"]["uncacheable_calls"] > 0
+        and rep_unc["champion_id"] == "f_hi"
+        and abs(rep_unc["champion_score"] - 5.0) < 1e-9
+        and struct_hash_none
+        and nt_hash_none
+        and rt_leak_closed
+        and cleanup_ok_24d,
+        f"ref_calls={ref_calls} resumed_calls={resumed_calls} hits={rep_resumed_16['cache_stats']['hits']} struct_none={struct_hash_none} nt_none={nt_hash_none} leak_closed={rt_leak_closed}",
+    )
+
+    # 24e. Stochastic noise_probes>=2 bypasses cache (two_sigma_noise > 0) + L2 vault_audit persists across cache_version & flags replay cherry-picking
+    stoch_rng_24e = np.random.default_rng(999)
+    vault_calls_24e = [0]
+
+    def _stoch_eval_24e(cand: float, idxs: Sequence[int]) -> List[float]:
+        noise = float(stoch_rng_24e.normal(0.0, 0.25))
+        return [float(cand) + noise for _ in idxs]
+
+    def _vault_24e(cand: float) -> Dict[str, Any]:
+        vault_calls_24e[0] += 1
+        return {"vault_score": float(cand), "delta_vs_baseline": float(cand)}
+
+    with tempfile.TemporaryDirectory(prefix="arena_v91_vault_") as tmp_v24e:
+        spec_v1 = ArenaSpec(
+            task_name="v91_vault_seal",
+            baseline=0.0,
+            directions={"d1": 1.0, "d2": 0.5},
+            evaluate_slice=_stoch_eval_24e,
+            n_buckets=16,
+            blind_vault_eval=_vault_24e,
+        )
+        r_v1 = Arena(spec_v1, seed=4, cache_dir=tmp_v24e, cache_version="v1").run(budget=8.0, noise_probes=3)
+        r_v2 = Arena(spec_v1, seed=4, cache_dir=tmp_v24e, cache_version="v1").run(budget=8.0, noise_probes=3)
+        spec_v3 = ArenaSpec(
+            task_name="v91_vault_seal",
+            baseline=0.0,
+            directions={"d1": 1.0, "d_new": 3.0},
+            evaluate_slice=_stoch_eval_24e,
+            n_buckets=16,
+            blind_vault_eval=_vault_24e,
+        )
+        r_v3 = Arena(spec_v3, seed=4, cache_dir=tmp_v24e, cache_version="v1").run(budget=8.0, noise_probes=1)
+        b_v3 = format_brief(r_v3)
+        # Replay Champ A AFTER opening Champ B -> must STILL warn holdout_compromised=True!
+        r_v4_replay_a = Arena(spec_v1, seed=4, cache_dir=tmp_v24e, cache_version="v1").run(budget=8.0, noise_probes=1)
+        b_v4 = format_brief(r_v4_replay_a)
+        # Bump cache_version="v2" with Champ C -> vault_audit MUST NOT reset!
+        spec_v5 = ArenaSpec(
+            task_name="v91_vault_seal",
+            baseline=0.0,
+            directions={"d1": 1.0, "d_v2": 5.0},
+            evaluate_slice=_stoch_eval_24e,
+            n_buckets=16,
+            blind_vault_eval=_vault_24e,
+        )
+        r_v5 = Arena(spec_v5, seed=4, cache_dir=tmp_v24e, cache_version="v2").run(budget=8.0, noise_probes=1)
+        check(
+            "24e. Stochastic noise_probes>=2 never zeroes out under cache_dir, and vault_audit persists across cache_version & flags multi-champion replay",
+            r_v1["two_sigma_noise"] > 0.0
+            and r_v2["two_sigma_noise"] > 0.0
+            and r_v1["cache_stats"].get("stochastic_evaluator_warning") is True
+            and vault_calls_24e[0] == 3
+            and r_v1["l2_audit"]["vault_audit"]["holdout_compromised"] is False
+            and r_v2["l2_audit"]["vault_audit"]["replayed"] is True
+            and r_v2["l2_audit"]["vault_audit"]["holdout_compromised"] is False
+            and r_v3["l2_audit"]["vault_audit"]["reopened_new_champion"] is True
+            and r_v3["l2_audit"]["vault_audit"]["holdout_compromised"] is True
+            and "[WARNING] Blind Vault has been opened" in b_v3
+            and r_v4_replay_a["l2_audit"]["vault_audit"]["replayed"] is True
+            and r_v4_replay_a["l2_audit"]["vault_audit"]["holdout_compromised"] is True
+            and "[WARNING] Blind Vault has been opened" in b_v4
+            and r_v5["l2_audit"]["vault_audit"]["prior_opens"] >= 2
+            and r_v5["l2_audit"]["vault_audit"]["unique_champions_opened"] == 3
+            and r_v5["l2_audit"]["vault_audit"]["holdout_compromised"] is True
+            and all(ord(ch) < 128 for ch in b_v3)
+            and all(ord(ch) < 128 for ch in b_v4),
+            f"vcalls={vault_calls_24e[0]} v4={r_v4_replay_a['l2_audit']['vault_audit']} v5={r_v5['l2_audit']['vault_audit']}",
+        )
+
+    # 24f. CLI `dreamrsi.py arena --demo --workers 2 --cache-dir <tmp>` smoke + resume check
+    with tempfile.TemporaryDirectory(prefix="arena_cli_v91_") as tmp_cli_24f:
+        cli_script_24f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dreamrsi.py")
+        cmd_24f = [
+            sys.executable,
+            cli_script_24f,
+            "arena",
+            "--demo",
+            "--budget",
+            "8",
+            "--workers",
+            "2",
+            "--cache-dir",
+            tmp_cli_24f,
+        ]
+        p1_24f = subprocess.run(cmd_24f, capture_output=True, text=True, timeout=30)
+        p2_24f = subprocess.run(cmd_24f, capture_output=True, text=True, timeout=30)
+        sqlite_exists = os.path.isfile(os.path.join(tmp_cli_24f, "arena_cache.sqlite3"))
+        check(
+            "24f. CLI `dreamrsi.py arena --demo --workers 2 --cache-dir` executes cleanly, outputs ASCII Diagnostics+Cache (including halved specialist dir_neg_regime), and resumes from SQLite",
+            p1_24f.returncode == 0
+            and p2_24f.returncode == 0
+            and sqlite_exists
+            and "Diagnostics:" in p1_24f.stdout
+            and "[COMPLEMENTARY ] dir_neg_regime" in p1_24f.stdout
+            and "Hybrid opportunity: dir_neg_regime" in p1_24f.stdout
+            and "Cache: " in p1_24f.stdout
+            and "executed=0.00 evals" not in p1_24f.stdout
+            and "misses=0 executed=0.00 evals" in p2_24f.stdout
+            and all(ord(ch) < 128 for ch in p1_24f.stdout)
+            and all(ord(ch) < 128 for ch in p2_24f.stdout),
+            f"rc1={p1_24f.returncode} rc2={p2_24f.returncode} db={sqlite_exists}",
+        )
+
+    # 24g. Falsifier: atomic rung rollback on nonfinite_blowup, exclusion from diagnostics/tags, strict RFC-8259 JSON, and finite sigma_noise guard
+    probe_cnt_24g = [0]
+
+    def _eval_24g(cand: str, idxs: Sequence[int]) -> List[float]:
+        if cand == "base":
+            probe_cnt_24g[0] += 1
+            if probe_cnt_24g[0] == 2:
+                return [float("nan")] * len(idxs)
+            return [0.0] * len(idxs)
+        if cand == "crash_r1":
+            return [100.0 if k == 0 else float("nan") for k, _ in enumerate(idxs)]
+        if cand == "crash_r2":
+            # Survives early buckets with +10, blows up on bucket >= 15
+            return [10.0 if i < 15 else float("nan") for i in idxs]
+        return [0.0] * len(idxs)
+
+    spec_24g = ArenaSpec(
+        task_name="v91_blowup_isolation",
+        baseline="base",
+        directions={"good": "good", "crash_r1": "crash_r1", "crash_r2": "crash_r2"},
+        evaluate_slice=_eval_24g,
+        n_buckets=20,
+    )
+    with tempfile.TemporaryDirectory(prefix="arena_v91_24g_") as tmp_24g:
+        rep_24g = Arena(spec_24g, seed=0, pool_dir=tmp_24g).run(budget=8.0, noise_probes=3)
+        raw_json_24g = open(os.path.join(tmp_24g, "v91_blowup_isolation", "_arena_brief.json"), "r", encoding="utf-8").read()
+        strict_json_ok_24g = ("Infinity" not in raw_json_24g) and ("NaN" not in raw_json_24g) and isinstance(json.loads(raw_json_24g), dict)
+    donor_ids_24g = {d["donor_id"] for d in rep_24g["diagnostics"]["top_donors"]}
+    tags_24g = {d["direction_id"]: d["tag"] for d in rep_24g["directions"]}
+    comp_gains_24g = {d["direction_id"]: d["complementarity"]["oracle_union_gain"] for d in rep_24g["directions"]}
+    check(
+        "24g. Falsifier: nonfinite_blowup rolls back rung atomically, is excluded from top_donors/dead_buckets & tagged NOISE_DEAD, emits strict RFC-8259 JSON, and keeps sigma_noise finite",
+        "crash_r1" not in donor_ids_24g
+        and "crash_r2" not in donor_ids_24g
+        and rep_24g["diagnostics"]["dead_buckets"]["count"] == 20
+        and tags_24g.get("crash_r1") == "NOISE_DEAD"
+        and tags_24g.get("crash_r2") == "NOISE_DEAD"
+        and comp_gains_24g.get("crash_r1") == 0.0
+        and comp_gains_24g.get("crash_r2") == 0.0
+        and strict_json_ok_24g
+        and math.isfinite(rep_24g["two_sigma_noise"]),
+        f"donors={donor_ids_24g} dead={rep_24g['diagnostics']['dead_buckets']['count']} tags={tags_24g} strict_json={strict_json_ok_24g}",
+    )
+
+    # 24h. Falsifier: L0-only halved specialist still surfaced in Diagnostics + COMPLEMENTARY tag,
+    #      AND asymmetric Sharpe _best_xo_pair never crosses negative-Sharpe older branch with positive-Sharpe newer branch
+    spec_l0_only = ArenaSpec(
+        task_name="v91_l0_halved_specialist",
+        baseline=np.full(80, -8.0, dtype=np.float64),
+        directions={
+            "d0_pos": vec_24b["d0_pos"],
+            "d3_neg_spec": vec_24b["d3_neg_spec"],
+            "d4_hv_garbage": vec_24b["d4_hv_garbage"],
+        },
+        evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+        n_buckets=80,
+        aggregation="mean",
+        maximize=True,
+    )
+    rep_l0_only = Arena(spec_l0_only, seed=19).run(budget=6.0)
+    l0_dir_map = {d["direction_id"]: d for d in rep_l0_only["directions"]}
+    l0_donor_ids = [d["donor_id"] for d in rep_l0_only["diagnostics"]["top_donors"]]
+
+    # Asymmetric Sharpe _best_xo_pair test: d_neg (Sharpe < 0) sits before d_pos (Sharpe > +0.5)
+    rng_24h = np.random.default_rng(2026)
+    base_sh_24h = rng_24h.normal(0.0, 1.0, size=60)
+    d_neg_24h = rng_24h.normal(-0.8, 1.0, size=60)
+    d_pos_24h = rng_24h.normal(1.2, 1.0, size=60)
+    xo_called_24h = [0]
+
+    def _xo_spy_24h(u_tr: EvalTrace, v_tr: EvalTrace) -> np.ndarray:
+        xo_called_24h[0] += 1
+        return 0.5 * (u_tr.candidate + v_tr.candidate)
+
+    spec_sh_asym = ArenaSpec(
+        task_name="v91_sharpe_asym_xo",
+        baseline=base_sh_24h,
+        directions={"d_neg": d_neg_24h, "d_pos": d_pos_24h},
+        evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+        n_buckets=60,
+        aggregation="sharpe",
+        maximize=True,
+        crossover=_xo_spy_24h,
+    )
+    _ = Arena(spec_sh_asym, seed=3).run(budget=6.0)
+    check(
+        "24h. Falsifier: L0-only halved specialist is surfaced as COMPLEMENTARY + top_donor (HV garbage blocked), and asymmetric Sharpe _best_xo_pair blocks negative+positive blend",
+        l0_dir_map["d3_neg_spec"]["pruned_reason"] == "halved"
+        and l0_dir_map["d3_neg_spec"]["tag"] == "COMPLEMENTARY"
+        and "d3_neg_spec" in l0_donor_ids
+        and l0_dir_map["d4_hv_garbage"]["tag"] != "COMPLEMENTARY"
+        and "d4_hv_garbage" not in l0_donor_ids
+        and xo_called_24h[0] == 0,
+        f"d3_reason={l0_dir_map['d3_neg_spec']['pruned_reason']} d3_tag={l0_dir_map['d3_neg_spec']['tag']} donors={l0_donor_ids} asym_xo_calls={xo_called_24h[0]}",
     )
 
     print()

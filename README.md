@@ -1,9 +1,9 @@
-# Lean-DAG-RSI (`v9` Universal Idea Arena)
+# Lean-DAG-RSI (`v9.1` Universal Idea Arena)
 
-Compact **zero-LLM multi-fidelity idea arena** in Python (`stdlib + numpy` only) for screening, mutating, crossing over, and blind-vault-auditing competing hypotheses under a strict compute budget — paired with exact-verified extremal math certificate packages.
+Compact **zero-LLM multi-fidelity idea arena** in Python (`stdlib + numpy` only) for screening, mutating, crossing over, diagnosing, and blind-vault-auditing competing hypotheses under a strict compute budget — paired with exact-verified extremal math certificate packages.
 
 > **Two distinct layers in this repository:**
-> 1. **Universal Idea Arena `v9` ([`dream_rsi_scripts/racing.py`](dream_rsi_scripts/racing.py), [`dream_rsi_scripts/arena.py`](dream_rsi_scripts/arena.py)):** dependency-light search harness with zero LLM calls in the inner loop and zero synthetic/projected scores.
+> 1. **Universal Idea Arena `v9.1` ([`dream_rsi_scripts/racing.py`](dream_rsi_scripts/racing.py), [`dream_rsi_scripts/arena.py`](dream_rsi_scripts/arena.py), [`dream_rsi_scripts/cache.py`](dream_rsi_scripts/cache.py)):** dependency-light search harness with zero LLM calls in the inner loop, zero synthetic/projected scores, diagnostic bridge, parallel evaluation, and SQLite WAL resume.
 > 2. **Specialized Math Solvers & Exact Verifiers ([`c89_certificate_package/`](c89_certificate_package/), [`heilbronn_pr_package/`](heilbronn_pr_package/), [`c1d_certificate_package/`](c1d_certificate_package/), [`lean4_certificates/`](lean4_certificates/)):** standalone GPU/KKT scripts and exact rational/CRT/Lean-4 verifiers built under the same "fast search + zero-`float64`-trust verifier" discipline.
 
 ---
@@ -30,13 +30,13 @@ Open to forks, independent replays, and PRs — see **[CONTRIBUTING.md](CONTRIBU
 ## Quick Start (`Arena v9` in 10 Seconds)
 
 ```bash
-# 1. Run built-in Arena v9 demo (stdlib + numpy, pure ASCII Decision Brief)
-python dream_rsi_scripts/dreamrsi.py arena --demo --budget 10
+# 1. Run built-in Arena v9.1 demo (stdlib + numpy, parallel + SQLite cache + ASCII Brief & Diagnostics)
+python dream_rsi_scripts/dreamrsi.py arena --demo --budget 10 --workers 2
 
 # 2. Scaffold a ~30-line ArenaSpec template for your own task (L0 / L1 / L2)
 python dream_rsi_scripts/dreamrsi.py arena --scaffold --dir ./my_task --task my_solver
 
-# 3. Run all 23 core verification suites (including v9 falsifier tests 23a-23f)
+# 3. Run all 24 core verification suites (including v9.1 falsifier tests 24a-24h)
 python dream_rsi_scripts/_selftest.py
 
 # 4. Reproduce the 5-domain equal-compute benchmark (~18s on CPU)
@@ -56,23 +56,24 @@ spec = ArenaSpec(
     evaluate_slice=lambda cand, idxs: [score_bucket(cand, i) for i in idxs],
     n_buckets=80,
     aggregation="mean",                 # "mean" | "min" | "max" | "sharpe"
+    bucket_labels=[f"case_{i}" for i in range(80)],  # Optional Diagnostic Bridge labels
     param_bounds=[(-2.0, 2.0)] * 4,     # L1 (optional): enables mutate + explore
     crossover=lambda u, v: 0.5 * (u.candidate + v.candidate),  # L1 (optional)
     blind_vault_eval=score_held_out,    # L2 (optional): BlindVaultGuard(max_calls=1)
     exact_verify=verify_exact_cert,     # L2 (optional): deterministic verifier
 )
-report = Arena(spec, seed=0).run(budget=24.0)
+report = Arena(spec, seed=0, cache_dir="./.arena_cache").run(budget=24.0, max_workers=4)
 print(format_brief(report))
 ```
 
 ---
 
-## How `Arena v9` Works (`racing.py` + `arena.py`)
+## How `Arena v9.1` Works (`racing.py` + `arena.py` + `cache.py`)
 
-- **Dual-Mode Multi-Fidelity `Racer`:** Mode A runs stratified CRN Batch-Racing for `mean`/`sharpe` and **Exact Branch-and-Bound** (`0%-FNR`, comparing against the `k`-th survivor bound) for extremal `min`/`max`; Mode B gates single mutations/crossovers via paired-CRN multi-rung futility with exact finite-population correction (FPC) and geometric O'Brien-Fleming alpha spending (`k1 = 20%` for `sharpe`).
+- **Dual-Mode Multi-Fidelity `Racer`:** Mode A runs stratified CRN Batch-Racing for `mean`/`sharpe` with **Complementarity-Aware L0 Donor Preservation** (protecting Top-1 while rescuing anti-garbage regime specialists for crossover) and **Exact Branch-and-Bound** (`0%-FNR`, comparing against the `k`-th survivor bound) for extremal `min`/`max`; Mode B gates single mutations/crossovers via paired-CRN multi-rung futility with exact FPC and geometric O'Brien-Fleming alpha spending (`k1 = 20%` for `sharpe`).
 - **Per-Arm Discounted `OperatorBandit`:** discounts (`gamma = 0.85`) *only* the pulled arm (`mutate`, `crossover`, `explore`) so wins on one arm never erase failure memory of a broken operator. Every operator passes through `Racer`.
-- **3-Level Progressive `ArenaSpec` + L2 Safety:** start with `L0` (directions + slice evaluator), optionally add `L1` operators and `L2` single-shot `BlindVaultGuard(max_calls=1)` + `exact_verify`.
-- **Strictly-ASCII 3-Axis `Decision Brief`:** reports per-direction **Proven Quality** (`score`, `delta`, `CI95`, `2*sigma`), **Observed Growth Velocity** (`CLIMBING`/`PLATEAU`/`UNPROBED_L0`), and **Complementarity** (`oracle_union_gain`), followed by `OperatorBandit` shares and L2 audit status (`WINNER`, `HIGH_POTENTIAL`, `COMPLEMENTARY`, `OVERFIT_RISK`, `NOISE_DEAD`, `CONTENDER`).
+- **Diagnostic Bridge (`Arena -> Human / Outer-Loop LLM`):** `report["diagnostics"]` and `format_brief` pinpoint champion worst/regression buckets, exact donor-vs-champion bucket wins (with optional `bucket_labels`), and hard-first `dead_buckets` where no direction beat baseline.
+- **Parallel Runtime + Crash-Safe SQLite WAL Resume (`cache.py`):** bit-for-bit deterministic `ThreadPoolExecutor` / Windows `spawn`-safe `ProcessPoolExecutor` sharding, single-writer SQLite WAL Replay-via-Cache resume (with canonical candidate hashing, `cache_version` invalidation, and uncached stochastic `noise_probes`), plus persistent L2 `vault_audit` prior-open warnings.
 
 ---
 
@@ -88,12 +89,12 @@ Full protocol, code, and raw JSON: **[benchmarks/BENCHMARK_ARENA_V9_5DOMAINS.md]
 | :--- | :---: | :---: | :---: | :---: |
 | **`heilbronn_n11`** (`min`, `165`) | `43.11%` / **`100%`** | **`+7.398`** (`p_holm=0.00033`) | **`+7.580`** (`p_holm=0.00293`) | **`+9.313` (`+94.2%`, `20/0/0`, `p_holm=1e-5`)** |
 | **`weibull_binpack`** (`mean`, `80`) | `46.22%` / `90%` | **`+0.224`** (`p_holm=0.0430`) | `-0.070` (`p_holm=0.898`) | `+0.203` (`p_raw=0.058`, `p_holm=0.175`) |
-| **`ramsey_r44_n20`** (`mean`, `100`) | `48.75%` / **`100%`** | **`+1.700`** (`p_holm=0.0429`) | **`+2.325`** (`p_holm=0.0113`) | `+0.025` (`p_holm=1.000`, tie) |
-| **`btcusdt_1h_wf`** (`sharpe`, `100`) | `46.78%` / `80%` | `+0.0175` (`p_holm=0.294`) | `+0.0328` (`17/0/3`, `p_holm=0.0515`) | `+0.0054` (`p_holm=1.000`, tie) |
-| **`modular_routing`** (`mean`, `100`) | `48.75%` / `75%` | **`+4.192`** (`p_holm=1e-5`) | `-0.007` (`p_holm=0.818`) | **`+2.271` (`20/0/0`) + OOS `+2.716` (`p=2e-6`)** |
+| **`ramsey_r44_n20`** (`mean`, `100`) | `48.75%` / **`100%`** | **`+1.700`** (`p_holm=0.0429`) | **`+2.325`** (`p_holm=0.0113`) | `+0.025` (`p_holm=0.996`, tie) |
+| **`btcusdt_1h_wf`** (`sharpe`, `100`) | `46.78%` / `80%` | `+0.0167` (`p_holm=0.349`) | `+0.0328` (`17/0/3`, `p_holm=0.0515`) | `+0.0045` (`p_holm=0.996`, tie) |
+| **`modular_routing`** (`mean`, `100`) | `48.75%` / `75%` | **`+4.360`** (`p_holm=1e-5`) | `-0.007` (`p_holm=0.818`) | **`+2.439` (`20/0/0`) + OOS `+2.944` (`p=2e-6`)** |
 
 - **Transparent Caveat:** Strictly under Lens 3b (`Arena_v9` vs `Portfolio_8Root_FixedXO` with identical crossover and all 8 roots), `Arena_v9` scores **`2/5` Holm wins** (`equal_op_gate_pass = false` against a `>= 3/5` threshold) because fixed-cadence crossover already captures Ramsey's strong crossover signal at `B = 24`. Across equal-operator Lens 2 + Lens 3b combined, it wins in 3 distinct regimes with `0/30` losses.
-- **Real `BTCUSDT 1h` Blind Vault Safety (`24,756` Binance bars, strict purged split `dev_last_label_ts < vault_first_open_ts`, `slice_parity_max_diff = 0.0`):** all 8 strategies went negative on untouched 2026-04..2026-10 bars (`-0.0825`..`-0.1397`), and L2 `BlindVaultGuard` automatically flagged **`18/20` (`90%`)** Dev champions as **`OVERFIT_RISK`**.
+- **Real `BTCUSDT 1h` Blind Vault Safety (`24,756` Binance bars, strict purged split `dev_last_label_ts < vault_first_open_ts`, `slice_parity_max_diff = 0.0`):** all 8 strategies went negative on untouched 2026-04..2026-10 bars (`-0.0810`..`-0.1397`, `Arena_v9` highest at `-0.0810`), and L2 `BlindVaultGuard` automatically flagged **`16/20` (`80%`)** Dev champions as **`OVERFIT_RISK`**.
 
 ---
 
@@ -101,12 +102,12 @@ Full protocol, code, and raw JSON: **[benchmarks/BENCHMARK_ARENA_V9_5DOMAINS.md]
 
 | Path | Role |
 | :--- | :--- |
-| [`dream_rsi_scripts/`](dream_rsi_scripts/) | **`Arena v9` core** (`racing.py`, `arena.py`, `dreamrsi.py`), `v8` `SLEEP-DAG-RSI` engine, and `_selftest.py` (Suites `1–23f`) |
-| [`benchmarks/`](benchmarks/) | 5-domain `v9` benchmark (`benchmark_arena_v9_5domains.py`, `.json`, `.md`), `v8` zero-cheat ablation, and `SLEEP-DAG-RSI` tests |
+| [`dream_rsi_scripts/`](dream_rsi_scripts/) | **`Arena v9.1` core** (`racing.py`, `arena.py`, `cache.py`, `dreamrsi.py`), `v8` `SLEEP-DAG-RSI` engine, and `_selftest.py` (Suites `1–24h`) |
+| [`benchmarks/`](benchmarks/) | 5-domain `v9.1` benchmark (`benchmark_arena_v9_5domains.py`, `.json`, `.md`), `v8` zero-cheat ablation, and `SLEEP-DAG-RSI` tests |
 | [`c89_certificate_package/`](c89_certificate_package/) | Exact CRT certificate & verifier for $C_{89} \le 0.0301388757$ (`teorth/optimizationproblems#460`) |
 | [`heilbronn_pr_package/`](heilbronn_pr_package/) | 500-digit `Decimal` & $10^{100}$ rational KKT certificates for Heilbronn $n = 13..17$ (`tejstead/heilbronn-site#148`) |
 | [`c1d_certificate_package/`](c1d_certificate_package/) | Zero-dependency brute-force exact integer verifier for signed $C_{1d} \le 1.4569611398$ ($P = 6400$) |
 | [`lean4_certificates/`](lean4_certificates/) | Formal `Lean 4` rational verification certificates (`zero Float`, `zero sorryAx`) |
-| [`plugin_bundle/`](plugin_bundle/) & [`sync_plugin.py`](sync_plugin.py) | `autonomous-research` Antigravity plugin bundle (26 managed files) + atomic SHA-256 sync & verifier |
+| [`plugin_bundle/`](plugin_bundle/) & [`sync_plugin.py`](sync_plugin.py) | `autonomous-research` Antigravity plugin bundle (27 managed files) + atomic SHA-256 sync & verifier |
 | [`docs/ARCHITECTURE_V1_V8.md`](docs/ARCHITECTURE_V1_V8.md) | Archived full technical reference for `Lean-DAG-RSI v1–v4` & `SLEEP-DAG-RSI v5–v8` |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) & [`LICENSE`](LICENSE) | Open challenges, verification rules, and MIT License |

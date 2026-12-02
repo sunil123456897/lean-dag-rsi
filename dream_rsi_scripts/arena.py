@@ -16,11 +16,12 @@ import json
 import math
 import os
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
 import numpy as np
 
 if __package__:
+    from .cache import EvalRuntime, canonical_candidate_hash
     from .cartridge import BlindVaultGuard
     from .racing import (
         AggregationMode,
@@ -30,9 +31,12 @@ if __package__:
         _orient,
         _t_crit_one_sided,
         aggregate_scores,
+        complementarity_metrics,
+        complementarity_score,
     )
     from .tree import DiscoveryTree, Node, _safe, save_tree
 else:
+    from cache import EvalRuntime, canonical_candidate_hash
     from cartridge import BlindVaultGuard
     from racing import (
         AggregationMode,
@@ -42,8 +46,21 @@ else:
         _orient,
         _t_crit_one_sided,
         aggregate_scores,
+        complementarity_metrics,
+        complementarity_score,
     )
     from tree import DiscoveryTree, Node, _safe, save_tree
+
+
+class _FullEvalAdapter:
+    """Top-level picklable adapter wrapping scalar `evaluate_full` for `Racer` & `ProcessPoolExecutor`."""
+
+    def __init__(self, fn: Callable[[Any], float]) -> None:
+        self.fn = fn
+
+    def __call__(self, cand: Any, idxs: Sequence[int]) -> List[float]:
+        val = float(self.fn(cand))
+        return [val] * len(idxs)
 
 
 @dataclass
@@ -58,6 +75,7 @@ class ArenaSpec:
     aggregation: AggregationMode = "mean"
     maximize: bool = True
     chronological: bool = False
+    bucket_labels: Optional[Sequence[str]] = None
     # L1: Optional online search hooks
     mutate: Optional[Callable[[Any, np.random.Generator], Any]] = None
     param_bounds: Optional[Sequence[Tuple[float, float]]] = None
@@ -176,30 +194,146 @@ def _generalization_ci95(
     return (round(float(np.percentile(boots, 2.5)), 6), round(float(np.percentile(boots, 97.5)), 6))
 
 
-def _complementarity_metrics(
-    u: EvalTrace,
-    v: EvalTrace,
+def _build_diagnostics(
+    champion: EvalTrace,
+    base_trace: EvalTrace,
+    branch_state: Dict[str, Dict[str, Any]],
     cfg: RaceConfig,
+    bucket_labels: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Compute complementarity strictly over common cached buckets S_common."""
-    common = sorted(set(u.cached.keys()) & set(v.cached.keys()))
-    if not common:
-        return {"overlap_buckets": 0, "oracle_union_gain": 0.0, "se_union": 0.0, "v_beats_u_buckets": []}
-    u_o = np.array([_orient(u.cached[i], cfg.maximize) for i in common], dtype=np.float64)
-    v_o = np.array([_orient(v.cached[i], cfg.maximize) for i in common], dtype=np.float64)
-    best_single_is_u = float(np.mean(u_o)) >= float(np.mean(v_o))
-    anchor = u_o if best_single_is_u else v_o
-    union_vec = np.maximum(u_o, v_o)
-    gains = union_vec - anchor
-    mean_gain = float(np.mean(gains))
-    se_gain = (float(np.std(gains, ddof=1)) / math.sqrt(len(common))) if len(common) >= 2 else 0.0
-    v_wins = [common[idx] for idx in range(len(common)) if v_o[idx] > u_o[idx] + 1e-12]
-    v_wins.sort(key=lambda b_i: _orient(v.cached[b_i], cfg.maximize) - _orient(u.cached[b_i], cfg.maximize), reverse=True)
+    """Build actionable per-bucket diagnostics bridging `Arena` -> human / outer-loop LLM."""
+
+    def _lbl(idx: int) -> str:
+        if bucket_labels is not None and 0 <= idx < len(bucket_labels):
+            return str(bucket_labels[idx])
+        return f"b{idx}"
+
+    # 1. Champion worst buckets & regressions vs baseline
+    champ_items: List[Tuple[float, Dict[str, Any]]] = []
+    regressions: List[Tuple[float, Dict[str, Any]]] = []
+    for idx in sorted(champion.cached.keys()):
+        c_val = float(champion.cached[idx])
+        c_o = _orient(c_val, cfg.maximize)
+        b_val = float(base_trace.cached.get(idx, c_val))
+        b_o = _orient(b_val, cfg.maximize)
+        delta_b = c_o - b_o
+        entry = {
+            "bucket": int(idx),
+            "label": _lbl(idx),
+            "champion": round(c_val, 6),
+            "baseline": round(b_val, 6),
+            "delta_vs_base": round(delta_b, 6),
+        }
+        champ_items.append((c_o, entry))
+        if delta_b < -1e-12:
+            regressions.append((delta_b, entry))
+
+    champ_items.sort(key=lambda pair: (pair[0], pair[1]["bucket"]))
+    regressions.sort(key=lambda pair: (pair[0], pair[1]["bucket"]))
+    champion_worst = [e for _, e in champ_items[:5]]
+    champion_regs = [e for _, e in regressions[:5]]
+
+    # 2. Top complementary donors strictly anchored on champion (excluding blowups & noise/clones)
+    donors_raw: List[Dict[str, Any]] = []
+    for cid, bs in branch_state.items():
+        tr: EvalTrace = bs["best"]
+        if tr.cid == champion.cid or tr.pruned_reason == "nonfinite_blowup":
+            continue
+        cm = complementarity_metrics(champion, tr, cfg, anchor_is_u=True)
+        if cm["oracle_union_gain"] <= 1e-12:
+            continue
+        common = sorted(set(champion.cached.keys()) & set(tr.cached.keys()))
+        if cfg.aggregation == "sharpe":
+            if len(common) < 12 or complementarity_score(champion, tr, common, cfg) <= 0.0:
+                continue
+        elif cfg.aggregation == "mean" and len(common) >= 8:
+            if complementarity_score(champion, tr, common, cfg) <= 0.0:
+                continue
+        win_details: List[Tuple[float, Dict[str, Any]]] = []
+        for idx in common:
+            c_val = float(champion.cached[idx])
+            d_val = float(tr.cached[idx])
+            gain = _orient(d_val, cfg.maximize) - _orient(c_val, cfg.maximize)
+            if gain > 1e-12:
+                win_details.append(
+                    (
+                        gain,
+                        {
+                            "bucket": int(idx),
+                            "label": _lbl(idx),
+                            "champion": round(c_val, 6),
+                            "donor": round(d_val, 6),
+                            "gain": round(gain, 6),
+                        },
+                    )
+                )
+        if not win_details:
+            continue
+        win_details.sort(key=lambda pair: (-pair[0], pair[1]["bucket"]))
+        donors_raw.append(
+            {
+                "donor_id": cid,
+                "overlap_buckets": int(cm["overlap_buckets"]),
+                "oracle_union_gain": cm["oracle_union_gain"],
+                "se_union": cm["se_union"],
+                "win_count": len(win_details),
+                "top_buckets": [d for _, d in win_details[:5]],
+            }
+        )
+    donors_raw.sort(key=lambda d: (-float(d["oracle_union_gain"]), -int(d["win_count"]), d["donor_id"]))
+
+    # 3. Dead / unimproved buckets (no valid non-baseline branch beats baseline by > 1e-12)
+    non_base_traces: List[EvalTrace] = [
+        bs["best"] for bs in branch_state.values() if bs["best"].pruned_reason != "nonfinite_blowup"
+    ]
+    if (
+        champion.cid != "baseline"
+        and champion.pruned_reason != "nonfinite_blowup"
+        and all(id(champion) != id(t) for t in non_base_traces)
+    ):
+        non_base_traces.append(champion)
+
+    unimp: List[Tuple[float, Dict[str, Any]]] = []
+    for idx in sorted(base_trace.cached.keys()):
+        b_val = float(base_trace.cached[idx])
+        b_o = _orient(b_val, cfg.maximize)
+        best_o = b_o
+        best_raw = b_val
+        improved = False
+        for tr in non_base_traces:
+            if idx not in tr.cached:
+                continue
+            v_raw = float(tr.cached[idx])
+            v_o = _orient(v_raw, cfg.maximize)
+            if v_o > b_o + 1e-12:
+                improved = True
+                break
+            if v_o > best_o:
+                best_o = v_o
+                best_raw = v_raw
+        if not improved:
+            unimp.append(
+                (
+                    best_o,
+                    {
+                        "bucket": int(idx),
+                        "label": _lbl(idx),
+                        "baseline": round(b_val, 6),
+                        "best_score": round(best_raw, 6),
+                    },
+                )
+            )
+    unimp.sort(key=lambda pair: (pair[0], pair[1]["bucket"]))
+
     return {
-        "overlap_buckets": len(common),
-        "oracle_union_gain": round(mean_gain, 6),
-        "se_union": round(se_gain, 6),
-        "v_beats_u_buckets": v_wins[:10],
+        "champion_worst_buckets": champion_worst,
+        "champion_regressions": champion_regs,
+        "top_donors": donors_raw[:3],
+        "dead_buckets": {
+            "count": len(unimp),
+            "total_buckets": int(cfg.n_buckets),
+            "hardest": [e for _, e in unimp[:10]],
+        },
     }
 
 
@@ -222,27 +356,35 @@ def _build_bounds_hooks(
 
 
 class Arena:
-    """Zero-LLM Universal Idea Screening & Adaptive Search Arena (v9)."""
+    """Zero-LLM Universal Idea Screening & Adaptive Search Arena (v9.1)."""
 
     def __init__(
         self,
         spec: ArenaSpec,
         seed: int = 0,
         pool_dir: Optional[str] = None,
+        cache_dir: Optional[str] = None,
+        cache_version: str = "v1",
     ) -> None:
         self.spec = spec
         self.seed = int(seed)
         self.pool_dir = pool_dir
+        self.cache_dir = cache_dir
+        self.cache_version = str(cache_version)
 
         if spec.evaluate_slice is not None:
-            self._eval_slice = spec.evaluate_slice
+            self._eval_slice: Callable[[Any, Sequence[int]], Sequence[float]] = spec.evaluate_slice
             self._n_buckets = max(1, int(spec.n_buckets))
         elif spec.evaluate_full is not None:
-            ef = spec.evaluate_full
-            self._eval_slice = lambda cand, idxs: [float(ef(cand))] * len(idxs)
+            self._eval_slice = _FullEvalAdapter(spec.evaluate_full)
             self._n_buckets = 1
         else:
             raise ValueError("ArenaSpec requires either `evaluate_slice` or `evaluate_full`")
+
+        if spec.bucket_labels is not None and len(spec.bucket_labels) != self._n_buckets:
+            raise ValueError(
+                f"bucket_labels length ({len(spec.bucket_labels)}) must equal n_buckets ({self._n_buckets})"
+            )
 
         self._mutate = spec.mutate
         self._restart = spec.restart
@@ -258,31 +400,67 @@ class Arena:
         budget: float = 24.0,
         batch_size: int = 4,
         noise_probes: int = 1,
+        max_workers: int = 1,
+        executor: Literal["thread", "process"] = "thread",
     ) -> Dict[str, Any]:
         rng = np.random.default_rng(self.seed)
         has_l1 = any(x is not None for x in (self._mutate, self.spec.crossover, self._restart))
         l0_keep = min(2, len(self.spec.directions)) if (has_l1 and self.spec.crossover is not None) else 1
+        keep_comp = l0_keep >= 2 and self.spec.aggregation in ("mean", "sharpe")
         cfg = RaceConfig(
             n_buckets=self._n_buckets,
             aggregation=self.spec.aggregation,
             maximize=self.spec.maximize,
             keep_final=max(1, l0_keep),
+            keep_complementary=keep_comp,
             seed=self.seed,
         )
-        racer = Racer(self._eval_slice, cfg)
+        with EvalRuntime(
+            self._eval_slice,
+            task_name=self.spec.task_name,
+            n_buckets=self._n_buckets,
+            cache_dir=self.cache_dir,
+            cache_version=self.cache_version,
+            max_workers=max_workers,
+            executor=executor,
+        ) as rt:
+            return self._run_with_runtime(
+                rt=rt,
+                cfg=cfg,
+                rng=rng,
+                has_l1=has_l1,
+                budget=budget,
+                batch_size=batch_size,
+                noise_probes=noise_probes,
+            )
+
+    def _run_with_runtime(
+        self,
+        rt: EvalRuntime,
+        cfg: RaceConfig,
+        rng: np.random.Generator,
+        has_l1: bool,
+        budget: float,
+        batch_size: int,
+        noise_probes: int,
+    ) -> Dict[str, Any]:
+        racer = Racer(rt, cfg)
         cost_spent = 0.0
 
         # --- Phase L0: Baseline + noise calibration + CRN Batch-Racing across directions ---
         base_trace = racer.eval_full(self.spec.baseline, cid="baseline")
         cost_spent += base_trace.cost
         probe_scores = [base_trace.score]
-        for p_i in range(max(0, int(noise_probes) - 1)):
-            if cost_spent + 1.0 > budget + 1e-9:
-                break
-            pt = racer.eval_full(self.spec.baseline, cid=f"baseline_probe_{p_i + 1}")
-            cost_spent += pt.cost
-            probe_scores.append(pt.score)
-        sigma_noise = float(np.std(probe_scores, ddof=1)) if len(probe_scores) >= 2 else 0.0
+        if int(noise_probes) > 1:
+            racer_uncached = Racer(rt.call_uncached, cfg)
+            for p_i in range(int(noise_probes) - 1):
+                if cost_spent + 1.0 > budget + 1e-9:
+                    break
+                pt = racer_uncached.eval_full(self.spec.baseline, cid=f"baseline_probe_{p_i + 1}")
+                cost_spent += pt.cost
+                probe_scores.append(pt.score)
+        finite_probes = [float(s) for s in probe_scores if math.isfinite(float(s))]
+        sigma_noise = float(np.std(finite_probes, ddof=1)) if len(finite_probes) >= 2 else 0.0
         two_sigma = 2.0 * sigma_noise
 
         dir_items = list(self.spec.directions.items())
@@ -318,12 +496,13 @@ class Arena:
         l1_iter = 0
         # Use keep_final=1 for L1 racing rounds (focus compute on best child of each batch)
         l1_racer = Racer(
-            self._eval_slice,
+            rt,
             RaceConfig(
                 n_buckets=self._n_buckets,
                 aggregation=self.spec.aggregation,
                 maximize=self.spec.maximize,
                 keep_final=1,
+                keep_complementary=False,
                 seed=self.seed + 503,
             ),
         )
@@ -341,7 +520,16 @@ class Arena:
                     key = (min(tu.cid, tv.cid), max(tu.cid, tv.cid))
                     if key in used_xo_pairs:
                         continue
-                    cm = _complementarity_metrics(tu, tv, cfg)
+                    cm = complementarity_metrics(tu, tv, cfg, anchor_is_u=False)
+                    if cfg.aggregation == "sharpe":
+                        common_xo = sorted(set(tu.cached.keys()) & set(tv.cached.keys()))
+                        hi_xo, lo_xo = (
+                            (tu, tv)
+                            if _orient(tu.score, cfg.maximize) >= _orient(tv.score, cfg.maximize)
+                            else (tv, tu)
+                        )
+                        if len(common_xo) < 12 or complementarity_score(hi_xo, lo_xo, common_xo, cfg) <= 0.0:
+                            continue
                     if cm["oracle_union_gain"] > best_g + 1e-12:
                         best_g = cm["oracle_union_gain"]
                         best_p = (ui, vj, cm)
@@ -410,7 +598,7 @@ class Arena:
                 if _orient(tv.score, cfg.maximize) > _orient(tu.score, cfg.maximize):
                     tu, tv = tv, tu
                 child_cand = self.spec.crossover(tu, tv)
-                cid_xo = f"xo_{l1_iter}_{ui}_{vj}"
+                cid_xo = f"xo_{l1_iter}_{ui[:14]}_{vj[:14]}"
                 res = l1_racer.screen_one((cid_xo, child_cand), incumbent=champion, budget_left=rem_b)
                 cost_spent += res.cost_spent
                 gain = 0.0
@@ -471,16 +659,54 @@ class Arena:
             if res.cost_spent <= 1e-12:
                 break
 
-        # --- Phase L2: Single-shot exact verification & BlindVaultGuard ---
+        # --- Phase L2: Single-shot exact verification & BlindVaultGuard (+ persistent vault_audit) ---
         l2_audit: Dict[str, Any] = {}
         vault_overfit = False
         if self.spec.exact_verify is not None:
             ok_ex, info_ex = self.spec.exact_verify(champion.candidate)
             l2_audit["exact_verify"] = {"ok": bool(ok_ex), "info": info_ex}
         if self.spec.blind_vault_eval is not None:
-            guard = BlindVaultGuard(self.spec.blind_vault_eval, max_calls=1)
-            v_rep = guard.evaluate_once(champion.candidate)
-            l2_audit["blind_vault"] = v_rep
+            if rt.cache is not None:
+                raw_hash = canonical_candidate_hash(champion.candidate)
+                prior_opens = rt.cache.get_vault_opens(rt.task_name)
+                champ_hash = (
+                    raw_hash
+                    if raw_hash is not None
+                    else f"uncacheable:{champion.cid}:open{len(prior_opens) + 1}"
+                )
+                prior_distinct = {row["cand_hash"] for row in prior_opens}
+                matched = next(
+                    (row for row in prior_opens if raw_hash is not None and row["cand_hash"] == raw_hash),
+                    None,
+                )
+                if matched is not None:
+                    v_rep = matched["report"]
+                    unique_opened = len(prior_distinct)
+                    l2_audit["blind_vault"] = v_rep
+                    l2_audit["vault_audit"] = {
+                        "prior_opens": len(prior_opens),
+                        "unique_champions_opened": unique_opened,
+                        "replayed": True,
+                        "reopened_new_champion": False,
+                        "holdout_compromised": unique_opened > 1,
+                    }
+                else:
+                    guard = BlindVaultGuard(self.spec.blind_vault_eval, max_calls=1)
+                    v_rep = guard.evaluate_once(champion.candidate)
+                    rt.cache.record_vault_open(rt.task_name, champ_hash, self.seed, v_rep)
+                    unique_opened = len(prior_distinct | {champ_hash})
+                    l2_audit["blind_vault"] = v_rep
+                    l2_audit["vault_audit"] = {
+                        "prior_opens": len(prior_opens),
+                        "unique_champions_opened": unique_opened,
+                        "replayed": False,
+                        "reopened_new_champion": len(prior_opens) > 0,
+                        "holdout_compromised": unique_opened > 1,
+                    }
+            else:
+                guard = BlindVaultGuard(self.spec.blind_vault_eval, max_calls=1)
+                v_rep = guard.evaluate_once(champion.candidate)
+                l2_audit["blind_vault"] = v_rep
             dev_delta = _orient(champion.score, cfg.maximize) - _orient(base_trace.score, cfg.maximize)
             if "delta_vs_baseline" in v_rep and float(v_rep["delta_vs_baseline"]) <= 0.0 < dev_delta:
                 vault_overfit = True
@@ -493,12 +719,16 @@ class Arena:
             tr: EvalTrace = bs["best"]
             delta = _orient(tr.score, cfg.maximize) - base_o
             ci_lo, ci_hi = _generalization_ci95(tr, base_trace, cfg, seed=self.seed + len(directions_brief) + 1)
-            comp = _complementarity_metrics(champion, tr, cfg) if tr.cid != champion.cid else {
-                "overlap_buckets": len(tr.cached),
-                "oracle_union_gain": 0.0,
-                "se_union": 0.0,
-                "v_beats_u_buckets": [],
-            }
+            comp = (
+                complementarity_metrics(champion, tr, cfg, anchor_is_u=True)
+                if (tr.cid != champion.cid and tr.pruned_reason != "nonfinite_blowup")
+                else {
+                    "overlap_buckets": 0 if tr.pruned_reason == "nonfinite_blowup" else len(tr.cached),
+                    "oracle_union_gain": 0.0,
+                    "se_union": 0.0,
+                    "v_beats_u_buckets": [],
+                }
+            )
             # Axis 2: observed growth velocity
             if bs["l1_steps"] == 0:
                 vel = None
@@ -518,13 +748,27 @@ class Arena:
                 if float(np.mean(h1)) > 0.0 and float(np.mean(h2)) < -2.0 * se2:
                     chrono_overfit = True
 
+            common_tr = sorted(set(champion.cached.keys()) & set(tr.cached.keys()))
+            comp_filter_ok = True
+            if tr.cid != champion.cid and tr.pruned_reason != "nonfinite_blowup":
+                if cfg.aggregation == "sharpe":
+                    comp_filter_ok = len(common_tr) >= 12 and complementarity_score(champion, tr, common_tr, cfg) > 0.0
+                elif cfg.aggregation == "mean" and len(common_tr) >= 8:
+                    comp_filter_ok = complementarity_score(champion, tr, common_tr, cfg) > 0.0
+
             is_comp = (
                 tr.cid != champion.cid
+                and tr.pruned_reason != "nonfinite_blowup"
+                and comp_filter_ok
                 and comp["overlap_buckets"] >= max(2, int(0.1 * self._n_buckets))
                 and comp["oracle_union_gain"] > max(2.0 * comp["se_union"], 1e-9)
             )
-            if tr.cid == champion.cid and delta > two_sigma:
-                tag = "OVERFIT_RISK" if (vault_overfit or chrono_overfit) else "WINNER"
+            if tr.pruned_reason == "nonfinite_blowup":
+                tag = "NOISE_DEAD"
+            elif tr.cid == champion.cid and (vault_overfit or chrono_overfit):
+                tag = "OVERFIT_RISK"
+            elif tr.cid == champion.cid and delta > two_sigma:
+                tag = "WINNER"
             elif chrono_overfit:
                 tag = "OVERFIT_RISK"
             elif vel_status == "CLIMBING" or (ci_hi > (champ_o - base_o) and delta > 0.0):
@@ -564,6 +808,18 @@ class Arena:
             reverse=True,
         )
 
+        diagnostics = _build_diagnostics(
+            champion=champion,
+            base_trace=base_trace,
+            branch_state=branch_state,
+            cfg=cfg,
+            bucket_labels=self.spec.bucket_labels,
+        )
+
+        cache_stats = rt.stats()
+        if rt.cache is not None and sigma_noise > 1e-12:
+            cache_stats["stochastic_evaluator_warning"] = True
+
         report: Dict[str, Any] = {
             "task_name": self.spec.task_name,
             "baseline_score": round(float(base_trace.score), 6),
@@ -578,6 +834,8 @@ class Arena:
             "two_sigma_noise": round(two_sigma, 6),
             "bandit": bandit.summary(),
             "directions": directions_brief,
+            "diagnostics": diagnostics,
+            "cache_stats": cache_stats,
             "l2_audit": l2_audit,
         }
 
@@ -590,13 +848,15 @@ class Arena:
             )
             tree.add(Node(id="root", parent_id=None, branch=-1, attempt=0, score=round(float(base_trace.score), 4)))
             for b_idx, d_item in enumerate(directions_brief):
+                raw_sc = float(d_item["proven_quality"]["score"])
+                node_sc = round(raw_sc, 4) if math.isfinite(raw_sc) else 0.0
                 tree.add(
                     Node(
                         id=d_item["direction_id"],
                         parent_id="root",
                         branch=b_idx,
                         attempt=1,
-                        score=round(float(d_item["proven_quality"]["score"]), 4),
+                        score=node_sc,
                         fail_class="ok" if d_item["pruned_reason"] != "nonfinite_blowup" else "algorithmic_failure",
                         meta={"tag": d_item["tag"], "is_full": d_item["is_full"]},
                     )
@@ -604,41 +864,110 @@ class Arena:
             save_tree(tree, pool_dir=self.pool_dir)
             t_dir = os.path.join(self.pool_dir, _safe(self.spec.task_name))
             os.makedirs(t_dir, exist_ok=True)
-            serializable = {k: v for k, v in report.items() if k != "champion_candidate"}
+            serializable = _sanitize_json_finite(
+                {k: v for k, v in report.items() if k != "champion_candidate"}
+            )
             with open(os.path.join(t_dir, "_arena_brief.json"), "w", encoding="utf-8", newline="\n") as fh:
-                json.dump(serializable, fh, indent=2)
+                json.dump(serializable, fh, indent=2, allow_nan=False)
 
         return report
 
 
+def _sanitize_json_finite(obj: Any) -> Any:
+    """Replace non-finite floats with None for strict RFC-8259 JSON (`allow_nan=False`)."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_finite(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json_finite(v) for v in obj]
+    if isinstance(obj, tuple):
+        return [_sanitize_json_finite(v) for v in obj]
+    return obj
+
+
+def _ascii(val: Any) -> str:
+    return str(val).encode("ascii", "replace").decode("ascii")
+
+
 def format_brief(report: Dict[str, Any]) -> str:
-    """Compact strictly-ASCII 3-Axis Decision Brief safe for Windows cp1251/cp1252 stdout."""
+    """Compact strictly-ASCII 3-Axis Decision Brief + Diagnostics safe for Windows cp1251/cp1252."""
     lines = [
-        f"=== ARENA v9 DECISION BRIEF: {report['task_name']} ===",
-        f"Baseline: {report['baseline_score']:.4f} | Champion: {report['champion_id']} ({report['champion_score']:.4f}, delta={report['champion_delta']:+.4f})",
+        f"=== ARENA v9 DECISION BRIEF: {_ascii(report['task_name'])} ===",
+        f"Baseline: {report['baseline_score']:.4f} | Champion: {_ascii(report['champion_id'])} ({report['champion_score']:.4f}, delta={report['champion_delta']:+.4f})",
         f"Compute: {report['cost_spent']:.2f} / {report['budget']:.2f} evals (L0 cost={report['l0_cost']:.2f}, saved={report['l0_saved']:.2f}) | 2*sigma={report['two_sigma_noise']:.4f}",
-        "",
-        "Directions (3-Axis Verdict):",
     ]
+    cstats = report.get("cache_stats") or {}
+    if cstats.get("enabled"):
+        lines.append(
+            f"Cache: hits={int(cstats.get('hits', 0))} misses={int(cstats.get('misses', 0))} "
+            f"executed={float(cstats.get('compute_evals_executed', 0.0)):.2f} evals "
+            f"saved={float(cstats.get('compute_evals_saved', 0.0)):.2f} evals"
+        )
+    lines.append("")
+    lines.append("Directions (3-Axis Verdict):")
     for d in report["directions"]:
         pq = d["proven_quality"]
         gv = d["growth_velocity"]
         cp = d["complementarity"]
         vel_s = "n/a" if gv["velocity"] is None else f"{gv['velocity']:+.4f}/eval"
         lines.append(
-            f"  [{d['tag']:14s}] {d['direction_id']:18s} score={pq['score']:.4f} "
+            f"  [{_ascii(d['tag']):14s}] {_ascii(d['direction_id']):18s} score={pq['score']:.4f} "
             f"(d={pq['delta_vs_baseline']:+.4f}, CI95=[{pq['ci95_lo']:+.4f},{pq['ci95_hi']:+.4f}]) "
-            f"| vel={vel_s} ({gv['status']}) | union_gain={cp['oracle_union_gain']:+.4f} (n={cp['overlap_buckets']})"
+            f"| vel={vel_s} ({_ascii(gv['status'])}) | union_gain={cp['oracle_union_gain']:+.4f} (n={cp['overlap_buckets']})"
         )
+    diag = report.get("diagnostics") or {}
+    if diag:
+        lines.append("")
+        lines.append("Diagnostics:")
+        worst = diag.get("champion_worst_buckets") or []
+        if worst:
+            w_str = ", ".join(
+                f"{_ascii(item['label'])}={item['champion']:.3f}(d={item['delta_vs_base']:+.3f})"
+                for item in worst[:3]
+            )
+            lines.append(f"  Champion worst: {w_str}")
+        regs = diag.get("champion_regressions") or []
+        if regs:
+            r_str = ", ".join(
+                f"{_ascii(item['label'])}({item['delta_vs_base']:+.3f})"
+                for item in regs[:3]
+            )
+            lines.append(f"  Champion regressions: {r_str}")
+        donors = diag.get("top_donors") or []
+        for dn in donors[:2]:
+            b_str = ", ".join(
+                f"{_ascii(b['label'])}(+{b['gain']:.3f})"
+                for b in (dn.get("top_buckets") or [])[:3]
+            )
+            lines.append(
+                f"  Hybrid opportunity: {_ascii(dn['donor_id'])} "
+                f"(union={dn['oracle_union_gain']:+.4f}, wins={dn['win_count']}/{dn['overlap_buckets']}): {b_str}"
+            )
+        dead = diag.get("dead_buckets") or {}
+        if int(dead.get("count", 0)) > 0:
+            hard = dead.get("hardest") or []
+            h_str = ", ".join(f"{_ascii(b['label'])}={b['best_score']:.3f}" for b in hard[:3])
+            lines.append(
+                f"  Unimproved buckets: {int(dead['count'])}/{int(dead.get('total_buckets', 0))} (hardest: {h_str})"
+            )
     if report.get("bandit"):
         lines.append("")
         lines.append("Operator Bandit Shares:")
         for arm, st in report["bandit"].items():
             lines.append(
-                f"  {arm:10s}: pulls={int(st['pulls'])} cost={st['cost']:.2f} "
+                f"  {_ascii(arm):10s}: pulls={int(st['pulls'])} cost={st['cost']:.2f} "
                 f"share={100.0 * st['cost_share']:.1f}% hit_rate={st['post_hit_rate']:.2f}"
             )
-    if report.get("l2_audit"):
+    l2 = report.get("l2_audit") or {}
+    if l2:
         lines.append("")
-        lines.append(f"L2 Audit: {json.dumps(report['l2_audit'], ensure_ascii=True)}")
+        lines.append(f"L2 Audit: {json.dumps(l2, ensure_ascii=True)}")
+        va = l2.get("vault_audit") or {}
+        if va.get("holdout_compromised") or va.get("reopened_new_champion"):
+            n_uniq = int(va.get("unique_champions_opened", max(2, int(va.get("prior_opens", 1)) + 1)))
+            lines.append(
+                f"[WARNING] Blind Vault has been opened for {n_uniq} distinct champions on this task "
+                "-- holdout independence compromised."
+            )
     return "\n".join(lines)

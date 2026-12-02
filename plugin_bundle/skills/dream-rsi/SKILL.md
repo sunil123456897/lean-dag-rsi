@@ -29,18 +29,19 @@ No recorded tree means the skill was not executed.
 python "$DREAM_SCRIPTS/dreamrsi.py" arena --scaffold --dir <project_dir> --task <task_name>
 ```
 Fill `ArenaSpec` progressively — start at **L0**, unlock **L1/L2** only when needed:
-- **L0 (Required, ~10 lines):** wire `baseline`, `directions` (3–8 genuinely orthogonal ideas), `evaluate_slice(cand, idxs)` (returning one real float per bucket index, zero recompute across slices) and `n_buckets` (or `evaluate_full` for `n_buckets=1`), plus `aggregation` (`mean|min|max|sharpe`) and `maximize`.
-  - `Racer` runs rotated stratified **CRN Batch-Racing** (`~47%` compute saved at `~89%` Top-1 across 5 real domains) and **Exact Branch-and-Bound** for unanchored `min`/`max` (`100%` Top-1, `0%-FNR`).
+- **L0 (Required, ~10 lines):** wire `baseline`, `directions` (3–8 genuinely orthogonal ideas), `evaluate_slice(cand, idxs)` (returning one real float per bucket index, zero recompute across slices) and `n_buckets` (or `evaluate_full` for `n_buckets=1`), plus `aggregation` (`mean|min|max|sharpe`), `maximize`, and optional `bucket_labels` for readable diagnostics.
+  - `Racer` runs rotated stratified **CRN Batch-Racing** (`~47%` compute saved at `~89%` Top-1 across 5 real domains), **Exact Branch-and-Bound** for unanchored `min`/`max` (`100%` Top-1, `0%-FNR`), and **Complementarity-Aware L0 Donor Preservation** (when L1 `crossover` is enabled on `mean`/`sharpe`, preserves Top-1 + strongest anti-garbage complementary donor).
 - **L1 (Optional, +5 lines):** add `mutate(state, rng)` (or `param_bounds`) and optional `crossover(trace_u, trace_v)` / `restart(rng)`.
   - `OperatorBandit` (per-arm discounted Thompson Sampling over `mutate / crossover / explore`) routes EVERY operator — including `crossover` — through `Racer`, guaranteeing **Zero-Harm** (`0/30` proven losses across 6 baselines $\times$ 5 domains) while automatically concentrating budget on productive operators.
-- **L2 (Optional, +3 lines):** add `blind_vault_eval` (`BlindVaultGuard`, `max_calls=1`, flags `OVERFIT_RISK` on OOS collapse) and `exact_verify` (exact rational/integer check without trusting `float64`).
+- **L2 (Optional, +3 lines):** add `blind_vault_eval` (`BlindVaultGuard`, `max_calls=1`, flags `OVERFIT_RISK` on OOS collapse; logs persistent `vault_audit` when `cache_dir` is active) and `exact_verify` (exact rational/integer check without trusting `float64`).
+- **Battle-Ready Runtime (`v9.1`, `cache.py`):** pass `cache_dir` (and optional `cache_version`) to `Arena(...)` for single-writer SQLite WAL Replay-via-Cache resume, and `max_workers` / `executor="thread"|"process"` to `.run(...)` for bit-for-bit deterministic parallel bucket/batch evaluation.
 
-### Step 2: Run the Zero-LLM Arena & Read the 3-Axis Decision Brief
-Run `Arena(spec, seed=42, pool_dir=...).run(budget=24.0)` and inspect `format_brief(report)` (strictly ASCII, Windows-safe):
-1. **Axis 1 — Proven Quality:** real score, `delta_vs_baseline`, paired generalization **95% CI** (without FPC), and `2*sigma_noise` gate (`noise_probes >= 2` on stochastic evaluators).
+### Step 2: Run the Zero-LLM Arena & Read the 3-Axis Decision Brief + Diagnostic Bridge
+Run `Arena(spec, seed=42, pool_dir=..., cache_dir=...).run(budget=24.0, max_workers=4)` and inspect `format_brief(report)` (strictly ASCII, Windows-safe):
+1. **Axis 1 — Proven Quality:** real score, `delta_vs_baseline`, paired generalization **95% CI** (without FPC), and `2*sigma_noise` gate (`noise_probes >= 2` bypasses disk cache on stochastic evaluators).
 2. **Axis 2 — Observed Growth Velocity:** `CLIMBING` vs `PLATEAU` (or `UNPROBED_L0` in L0-only screening) — never synthetic `cf_` extrapolation!
-3. **Axis 3 — Complementarity Matrix:** exact `oracle_union_gain` and top bucket indices where `#2` beats `#1` over `S_common`.
-- **Actionable Tags:** `WINNER`, `HIGH_POTENTIAL`, `COMPLEMENTARY`, `OVERFIT_RISK`, `NOISE_DEAD`.
+3. **Axis 3 — Complementarity Matrix & Diagnostic Bridge (`report["diagnostics"]`):** champion worst/regression buckets, exact donor-vs-champion bucket wins (`top_donors` with `bucket_labels`), and hard-first `dead_buckets` where no direction beat baseline.
+- **Actionable Tags:** `WINNER`, `HIGH_POTENTIAL`, `COMPLEMENTARY`, `OVERFIT_RISK`, `NOISE_DEAD`, `CONTENDER`.
 
 ### Step 3: Next-Round LLM Synthesis (Outer Loop)
 Read ONLY the compact 3-Axis Decision Brief (not raw logs):
@@ -71,5 +72,5 @@ Load the matching reference file **only** when your task enters that domain:
 ## 4. Engine Self-Verification
 After any modification to `scripts/`, run:
 ```bash
-python "$DREAM_SCRIPTS/_selftest.py"   # Suites 1-23f, must print "RESULT: all checks passed"
+python "$DREAM_SCRIPTS/_selftest.py"   # Suites 1-24h, must print "RESULT: all checks passed"
 ```
