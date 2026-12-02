@@ -16,7 +16,7 @@ Disclosed technical reference for `dream-rsi`.
 - **Parameter Pruning & Spectral Lifting:** `prune_tunable_params(...)`, `prune_epistatic_gauss_newton(eval_buckets_fn, theta_opt, bounds=...)`, `evaluate_flat_plateau(eval_fn, theta_opt, bounds=..., rel_jitter=0.05, n_directions=20)`, `SpectralFrameLifter().detect_and_lift(task_name, theta_anchor, g_mat, m_buckets, j_mat=...)` ($\mathcal{O}(M^2 d + M^3)$ dual Gram fast path when $M < d$).
 - **Dual-Head Verification & Compact State:** `ActiveBoundarySynthesizer().synthesize_dual_head_verification(committee_fns, X_anchor, oracle_fn=...)`, `MutableSkillState(task).commit_cycle(tree, problem).to_dict()`.
 
-## 3. Arena v9.1 Battle-Ready Core API (`racing.py` + `arena.py` + `cache.py`, stdlib + `numpy` only)
+## 3. Arena v9.2 Battle-Ready Core API (`racing.py` + `arena.py` + `cache.py` + `memory_bank.py`, stdlib + `numpy` only)
 - **Dual-Mode Multi-Fidelity `Racer` (`racing.py`):**
   - `RaceConfig(n_buckets, aggregation="mean"|"min"|"max"|"sharpe", maximize=True, rungs=(), keep_final=1, keep_complementary=False, eta=2.0, alpha=0.05, tol=0.0, hard_ceiling=1e6, seed=0)`
   - `complementarity_metrics(u, v, config, anchor_is_u=False) -> dict` and `complementarity_score(leader, cand, indices, config) -> float` (anti-garbage `mean` downside ratio + unit-vol Markowitz `sharpe` blend/residual filter; `0.0` on exact extremal `min`/`max`)
@@ -27,9 +27,15 @@ Disclosed technical reference for `dream-rsi`.
   - `canonical_candidate_hash(candidate) -> Optional[str]` (deterministic SHA-256 with exact container types, `dtype.hasobject` guard, cycle guard, and safe `None` bypass for callables/custom subclasses)
   - `BucketCache(cache_dir)` (single-writer SQLite WAL `arena_cache.sqlite3` with `task_key`-versioned `bucket_cache` + `task_name`-persistent `vault_audit` flagging `holdout_compromised` across versions/replays, and clean `PRAGMA wal_checkpoint(TRUNCATE)` close)
   - `EvalRuntime(eval_slice, task_name, n_buckets, cache_dir=None, cache_version="v1", max_workers=1, executor="thread"|"process")` (context manager with Windows `spawn`-safe `initializer`, leak-free `__enter__`, adaptive candidate/bucket sharding, `call_uncached`, and `ExecutorSerializationError` on unpicklable process-pool callables)
+- **Cross-Domain Memory Bank & Structural Trap Graveyard (`v9.2`, `memory_bank.py`, stdlib only):**
+  - `SYMPTOMS` (closed 7-symptom enum: `overfit_regime_shift`, `numerical_instability`, `noise_floor_stall`, `min_tie_plateau`, `regime_split`, `l1_plateau`, `blind_spot_dead_buckets`), `BUILTIN_CARDS` (`4` verified traps + `4` verified mechanisms), `detect_symptoms(report) -> List[str]`
+  - `MechanismBank(memory_dir=None)` (`journal_mode=DELETE` SQLite `mechanism_bank.sqlite3`, true `?mode=ro` URI reads, zero disk writes before explicit `seed`/`add_card`/`record_transfer_outcome`):
+    - `advise(report, limit=2) -> {"symptoms": [...], "hints": [...]}` (`<=1` trap + `<=1` mechanism, excludes self-domain echo, fail-safe on corrupt DB)
+    - `query(symptoms, current_task="", limit=2) -> List[dict]`, `list_cards(include_quarantined=False)`, `seed() -> int`, `add_card(card) -> str`, `record_transfer_outcome(card_id, target_domain, worked, evidence) -> dict` (dedupes `failed_domains`, auto-quarantines at 3 consecutive failures on distinct domains)
+  - **CLI:** `python dreamrsi.py memory {seed|list|query|add|outcome} [--memory-dir DIR]`
 - **Universal Idea Arena (`arena.py`):**
   - `ArenaSpec(task_name, baseline, directions, evaluate_slice=None, n_buckets=1, evaluate_full=None, aggregation="mean", maximize=True, chronological=False, bucket_labels=None, mutate=None, param_bounds=None, crossover=None, restart=None, blind_vault_eval=None, exact_verify=None)`
   - `OperatorBandit(arms=("mutate", "crossover", "explore"), gamma=0.85, seed=0)` (per-arm discounting ONLY on pulled arm, discrete `+1.0` trials, scale-invariant efficiency normalization)
-  - `Arena(spec, seed=0, pool_dir=None, cache_dir=None, cache_version="v1").run(budget=24.0, batch_size=4, noise_probes=1, max_workers=1, executor="thread") -> dict` (L0 screening -> L1 bandit+racing -> L2 `BlindVaultGuard` + `vault_audit` + `exact_verify` -> 3-Axis Decision Brief + `diagnostics` bridge + `cache_stats` + `save_tree` + `_arena_brief.json`)
-  - `format_brief(report) -> str` (strictly ASCII Windows-safe summary with `Diagnostics:` & `Cache:` blocks)
-  - **CLI:** `python dreamrsi.py arena --demo [--budget 16] [--workers 2] [--cache-dir DIR]` and `python dreamrsi.py arena --scaffold --dir DIR --task NAME [--force]`
+  - `Arena(spec, seed=0, pool_dir=None, cache_dir=None, cache_version="v1", memory_dir=None).run(budget=24.0, batch_size=4, noise_probes=1, max_workers=1, executor="thread") -> dict` (L0 screening -> L1 bandit+racing -> L2 `BlindVaultGuard` + `vault_audit` + `exact_verify` -> 3-Axis Decision Brief + `diagnostics` bridge + `cache_stats` + optional read-only `memory_hints` + `save_tree` + `_arena_brief.json`)
+  - `format_brief(report) -> str` (strictly ASCII Windows-safe summary with `Diagnostics:`, `Cache:`, and optional `Cross-Domain Memory Hints` blocks)
+  - **CLI:** `python dreamrsi.py arena --demo [--budget 16] [--workers 2] [--cache-dir DIR] [--memory [DIR]]` and `python dreamrsi.py arena --scaffold --dir DIR --task NAME [--force]`

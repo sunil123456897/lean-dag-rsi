@@ -35,6 +35,7 @@ Fill `ArenaSpec` progressively — start at **L0**, unlock **L1/L2** only when n
   - `OperatorBandit` (per-arm discounted Thompson Sampling over `mutate / crossover / explore`) routes EVERY operator — including `crossover` — through `Racer`, guaranteeing **Zero-Harm** (`0/30` proven losses across 6 baselines $\times$ 5 domains) while automatically concentrating budget on productive operators.
 - **L2 (Optional, +3 lines):** add `blind_vault_eval` (`BlindVaultGuard`, `max_calls=1`, flags `OVERFIT_RISK` on OOS collapse; logs persistent `vault_audit` when `cache_dir` is active) and `exact_verify` (exact rational/integer check without trusting `float64`).
 - **Battle-Ready Runtime (`v9.1`, `cache.py`):** pass `cache_dir` (and optional `cache_version`) to `Arena(...)` for single-writer SQLite WAL Replay-via-Cache resume, and `max_workers` / `executor="thread"|"process"` to `.run(...)` for bit-for-bit deterministic parallel bucket/batch evaluation.
+- **Cross-Domain Memory Bank & Trap Graveyard (`v9.2`, opt-in `memory_bank.py`):** pass `memory_dir=default_pool_dir()` (or CLI `--memory`) for strictly read-only post-run lookup (`<=1` structural trap + `<=1` cross-domain mechanism matched by 7 deterministic symptoms, zero numeric impact on `Arena`). Manage verified cards across chats via `dreamrsi.py memory {seed|list|query|add|outcome}`; cards auto-quarantine after 3 consecutive transfer failures on distinct domains.
 
 ### Step 2: Run the Zero-LLM Arena & Read the 3-Axis Decision Brief + Diagnostic Bridge
 Run `Arena(spec, seed=42, pool_dir=..., cache_dir=...).run(budget=24.0, max_workers=4)` and inspect `format_brief(report)` (strictly ASCII, Windows-safe):
@@ -72,5 +73,5 @@ Load the matching reference file **only** when your task enters that domain:
 ## 4. Engine Self-Verification
 After any modification to `scripts/`, run:
 ```bash
-python "$DREAM_SCRIPTS/_selftest.py"   # Suites 1-24h, must print "RESULT: all checks passed"
+python "$DREAM_SCRIPTS/_selftest.py"   # Suites 1-25h, must print "RESULT: all checks passed"
 ```

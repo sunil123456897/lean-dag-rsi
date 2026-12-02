@@ -44,6 +44,7 @@ CORE_SCRIPT_FILES = (
     "splicer.py",
     "boundary.py",
     "cache.py",
+    "memory_bank.py",
     "racing.py",
     "arena.py",
     "engine.py",

@@ -1,9 +1,9 @@
-# Lean-DAG-RSI (`v9.1` Universal Idea Arena)
+# Lean-DAG-RSI (`v9.2` Universal Idea Arena)
 
-Compact **zero-LLM multi-fidelity idea arena** in Python (`stdlib + numpy` only) for screening, mutating, crossing over, diagnosing, and blind-vault-auditing competing hypotheses under a strict compute budget — paired with exact-verified extremal math certificate packages.
+Compact **zero-LLM multi-fidelity idea arena** in Python (`stdlib + numpy` only) for screening, mutating, crossing over, diagnosing, and blind-vault-auditing competing hypotheses under a strict compute budget — paired with an opt-in cross-domain structural memory bank and exact-verified extremal math certificate packages.
 
 > **Two distinct layers in this repository:**
-> 1. **Universal Idea Arena `v9.1` ([`dream_rsi_scripts/racing.py`](dream_rsi_scripts/racing.py), [`dream_rsi_scripts/arena.py`](dream_rsi_scripts/arena.py), [`dream_rsi_scripts/cache.py`](dream_rsi_scripts/cache.py)):** dependency-light search harness with zero LLM calls in the inner loop, zero synthetic/projected scores, diagnostic bridge, parallel evaluation, and SQLite WAL resume.
+> 1. **Universal Idea Arena `v9.2` ([`dream_rsi_scripts/racing.py`](dream_rsi_scripts/racing.py), [`dream_rsi_scripts/arena.py`](dream_rsi_scripts/arena.py), [`dream_rsi_scripts/cache.py`](dream_rsi_scripts/cache.py), [`dream_rsi_scripts/memory_bank.py`](dream_rsi_scripts/memory_bank.py)):** dependency-light search harness with zero LLM calls in the inner loop, zero synthetic/projected scores, diagnostic bridge, parallel evaluation, SQLite WAL resume, and opt-in cross-domain trap/mechanism memory.
 > 2. **Specialized Math Solvers & Exact Verifiers ([`c89_certificate_package/`](c89_certificate_package/), [`heilbronn_pr_package/`](heilbronn_pr_package/), [`c1d_certificate_package/`](c1d_certificate_package/), [`lean4_certificates/`](lean4_certificates/)):** standalone GPU/KKT scripts and exact rational/CRT/Lean-4 verifiers built under the same "fast search + zero-`float64`-trust verifier" discipline.
 
 ---
@@ -30,16 +30,20 @@ Open to forks, independent replays, and PRs — see **[CONTRIBUTING.md](CONTRIBU
 ## Quick Start (`Arena v9` in 10 Seconds)
 
 ```bash
-# 1. Run built-in Arena v9.1 demo (stdlib + numpy, parallel + SQLite cache + ASCII Brief & Diagnostics)
-python dream_rsi_scripts/dreamrsi.py arena --demo --budget 10 --workers 2
+# 1. Run built-in Arena v9.2 demo (parallel + ASCII Brief + Diagnostics + opt-in cross-domain hints)
+python dream_rsi_scripts/dreamrsi.py arena --demo --budget 10 --workers 2 --memory
 
 # 2. Scaffold a ~30-line ArenaSpec template for your own task (L0 / L1 / L2)
 python dream_rsi_scripts/dreamrsi.py arena --scaffold --dir ./my_task --task my_solver
 
-# 3. Run all 24 core verification suites (including v9.1 falsifier tests 24a-24h)
+# 3. Seed & query the cross-domain MechanismBank & Structural Trap Graveyard
+python dream_rsi_scripts/dreamrsi.py memory seed
+python dream_rsi_scripts/dreamrsi.py memory query --symptoms regime_split --task my_solver
+
+# 4. Run all 25 core verification suites (including v9.2 falsifier tests 25a-25h)
 python dream_rsi_scripts/_selftest.py
 
-# 4. Reproduce the 5-domain equal-compute benchmark (~18s on CPU)
+# 5. Reproduce the 5-domain equal-compute benchmark (~18s on CPU)
 python benchmarks/benchmark_arena_v9_5domains.py
 ```
 
@@ -68,12 +72,13 @@ print(format_brief(report))
 
 ---
 
-## How `Arena v9.1` Works (`racing.py` + `arena.py` + `cache.py`)
+## How `Arena v9.2` Works (`racing.py` + `arena.py` + `cache.py` + `memory_bank.py`)
 
 - **Dual-Mode Multi-Fidelity `Racer`:** Mode A runs stratified CRN Batch-Racing for `mean`/`sharpe` with **Complementarity-Aware L0 Donor Preservation** (protecting Top-1 while rescuing anti-garbage regime specialists for crossover) and **Exact Branch-and-Bound** (`0%-FNR`, comparing against the `k`-th survivor bound) for extremal `min`/`max`; Mode B gates single mutations/crossovers via paired-CRN multi-rung futility with exact FPC and geometric O'Brien-Fleming alpha spending (`k1 = 20%` for `sharpe`).
 - **Per-Arm Discounted `OperatorBandit`:** discounts (`gamma = 0.85`) *only* the pulled arm (`mutate`, `crossover`, `explore`) so wins on one arm never erase failure memory of a broken operator. Every operator passes through `Racer`.
 - **Diagnostic Bridge (`Arena -> Human / Outer-Loop LLM`):** `report["diagnostics"]` and `format_brief` pinpoint champion worst/regression buckets, exact donor-vs-champion bucket wins (with optional `bucket_labels`), and hard-first `dead_buckets` where no direction beat baseline.
 - **Parallel Runtime + Crash-Safe SQLite WAL Resume (`cache.py`):** bit-for-bit deterministic `ThreadPoolExecutor` / Windows `spawn`-safe `ProcessPoolExecutor` sharding, single-writer SQLite WAL Replay-via-Cache resume (with canonical candidate hashing, `cache_version` invalidation, and uncached stochastic `noise_probes`), plus persistent L2 `vault_audit` prior-open warnings.
+- **Cross-Domain `MechanismBank` & Trap Graveyard (`memory_bank.py`, opt-in):** strictly read-only post-run lookup (`memory_dir` / `--memory`, zero impact on numeric search) mapping 7 deterministic structural symptoms to at most `1` verified trap (with fast falsifier) + `1` cross-domain mechanism (with `when_it_fails`), auto-quarantining cards after 3 consecutive transfer failures across distinct domains.
 
 ---
 
@@ -102,12 +107,12 @@ Full protocol, code, and raw JSON: **[benchmarks/BENCHMARK_ARENA_V9_5DOMAINS.md]
 
 | Path | Role |
 | :--- | :--- |
-| [`dream_rsi_scripts/`](dream_rsi_scripts/) | **`Arena v9.1` core** (`racing.py`, `arena.py`, `cache.py`, `dreamrsi.py`), `v8` `SLEEP-DAG-RSI` engine, and `_selftest.py` (Suites `1–24h`) |
+| [`dream_rsi_scripts/`](dream_rsi_scripts/) | **`Arena v9.2` core** (`racing.py`, `arena.py`, `cache.py`, `memory_bank.py`, `dreamrsi.py`), `v8` `SLEEP-DAG-RSI` engine, and `_selftest.py` (Suites `1–25h`) |
 | [`benchmarks/`](benchmarks/) | 5-domain `v9.1` benchmark (`benchmark_arena_v9_5domains.py`, `.json`, `.md`), `v8` zero-cheat ablation, and `SLEEP-DAG-RSI` tests |
 | [`c89_certificate_package/`](c89_certificate_package/) | Exact CRT certificate & verifier for $C_{89} \le 0.0301388757$ (`teorth/optimizationproblems#460`) |
 | [`heilbronn_pr_package/`](heilbronn_pr_package/) | 500-digit `Decimal` & $10^{100}$ rational KKT certificates for Heilbronn $n = 13..17$ (`tejstead/heilbronn-site#148`) |
 | [`c1d_certificate_package/`](c1d_certificate_package/) | Zero-dependency brute-force exact integer verifier for signed $C_{1d} \le 1.4569611398$ ($P = 6400$) |
 | [`lean4_certificates/`](lean4_certificates/) | Formal `Lean 4` rational verification certificates (`zero Float`, `zero sorryAx`) |
-| [`plugin_bundle/`](plugin_bundle/) & [`sync_plugin.py`](sync_plugin.py) | `autonomous-research` Antigravity plugin bundle (27 managed files) + atomic SHA-256 sync & verifier |
+| [`plugin_bundle/`](plugin_bundle/) & [`sync_plugin.py`](sync_plugin.py) | `autonomous-research` Antigravity plugin bundle (28 managed files) + atomic SHA-256 sync & verifier |
 | [`docs/ARCHITECTURE_V1_V8.md`](docs/ARCHITECTURE_V1_V8.md) | Archived full technical reference for `Lean-DAG-RSI v1–v4` & `SLEEP-DAG-RSI v5–v8` |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) & [`LICENSE`](LICENSE) | Open challenges, verification rules, and MIT License |

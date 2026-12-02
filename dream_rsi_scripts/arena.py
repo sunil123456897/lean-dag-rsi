@@ -175,7 +175,7 @@ def _generalization_ci95(
     k = len(common)
     if k < 2:
         d = _orient(cand.score, cfg.maximize) - _orient(base.score, cfg.maximize)
-        return (round(d, 6), round(d, 6))
+        return (float(d), float(d))
     c_arr = np.array([cand.cached[i] for i in common], dtype=np.float64)
     b_arr = np.array([base.cached[i] for i in common], dtype=np.float64)
     if cfg.aggregation == "mean":
@@ -183,7 +183,7 @@ def _generalization_ci95(
         mu = float(np.mean(diffs))
         se = float(np.std(diffs, ddof=1)) / math.sqrt(float(k))
         t_c = _t_crit_one_sided(k - 1, 0.025)
-        return (round(mu - t_c * se, 6), round(mu + t_c * se, 6))
+        return (float(mu - t_c * se), float(mu + t_c * se))
     rng = np.random.default_rng(seed)
     idx = rng.integers(0, k, size=(500, k))
     boots = np.empty(500, dtype=np.float64)
@@ -191,7 +191,7 @@ def _generalization_ci95(
         s_c = aggregate_scores(c_arr[idx[b]], cfg)
         s_b = aggregate_scores(b_arr[idx[b]], cfg)
         boots[b] = _orient(s_c, cfg.maximize) - _orient(s_b, cfg.maximize)
-    return (round(float(np.percentile(boots, 2.5)), 6), round(float(np.percentile(boots, 97.5)), 6))
+    return (float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5)))
 
 
 def _build_diagnostics(
@@ -220,9 +220,9 @@ def _build_diagnostics(
         entry = {
             "bucket": int(idx),
             "label": _lbl(idx),
-            "champion": round(c_val, 6),
-            "baseline": round(b_val, 6),
-            "delta_vs_base": round(delta_b, 6),
+            "champion": c_val,
+            "baseline": b_val,
+            "delta_vs_base": delta_b,
         }
         champ_items.append((c_o, entry))
         if delta_b < -1e-12:
@@ -305,7 +305,8 @@ def _build_diagnostics(
                 continue
             v_raw = float(tr.cached[idx])
             v_o = _orient(v_raw, cfg.maximize)
-            if v_o > b_o + 1e-12:
+            tol_imp = 1e-12 * max(abs(b_o), abs(v_o), 1e-18)
+            if v_o > b_o + tol_imp:
                 improved = True
                 break
             if v_o > best_o:
@@ -318,12 +319,38 @@ def _build_diagnostics(
                     {
                         "bucket": int(idx),
                         "label": _lbl(idx),
-                        "baseline": round(b_val, 6),
-                        "best_score": round(best_raw, 6),
+                        "baseline": b_val,
+                        "best_score": best_raw,
                     },
                 )
             )
     unimp.sort(key=lambda pair: (pair[0], pair[1]["bucket"]))
+    is_extremal = (cfg.aggregation == "min" and cfg.maximize) or (cfg.aggregation == "max" and not cfg.maximize)
+    base_score_o = _orient(float(base_trace.score), cfg.maximize)
+    champ_score_o = _orient(float(champion.score), cfg.maximize)
+    if is_extremal:
+        # On extremal min/max, only bottleneck-tier unimproved buckets are blind spots (exclude slack buckets >> champion.score)
+        below_champ_cnt = sum(
+            1
+            for bo, _ in unimp
+            if bo <= champ_score_o + 1e-4 * max(abs(champ_score_o), abs(bo), 1e-12)
+        )
+    elif cfg.aggregation == "mean":
+        has_above = any(
+            bo > champ_score_o + 1e-9 * max(abs(champ_score_o), abs(bo), 1e-12)
+            for bo, _ in unimp
+        )
+        champ_improved = champ_score_o > base_score_o + 1e-12 * max(abs(base_score_o), abs(champ_score_o), 1e-18)
+        if has_above or champ_improved:
+            below_champ_cnt = sum(
+                1
+                for bo, _ in unimp
+                if bo < champ_score_o - 1e-9 * max(abs(champ_score_o), abs(bo), 1e-12)
+            )
+        else:
+            below_champ_cnt = len(unimp)
+    else:
+        below_champ_cnt = len(unimp)
 
     return {
         "champion_worst_buckets": champion_worst,
@@ -331,6 +358,7 @@ def _build_diagnostics(
         "top_donors": donors_raw[:3],
         "dead_buckets": {
             "count": len(unimp),
+            "below_champion_count": int(below_champ_cnt),
             "total_buckets": int(cfg.n_buckets),
             "hardest": [e for _, e in unimp[:10]],
         },
@@ -356,7 +384,7 @@ def _build_bounds_hooks(
 
 
 class Arena:
-    """Zero-LLM Universal Idea Screening & Adaptive Search Arena (v9.1)."""
+    """Zero-LLM Universal Idea Screening & Adaptive Search Arena (v9.2)."""
 
     def __init__(
         self,
@@ -365,12 +393,14 @@ class Arena:
         pool_dir: Optional[str] = None,
         cache_dir: Optional[str] = None,
         cache_version: str = "v1",
+        memory_dir: Optional[str] = None,
     ) -> None:
         self.spec = spec
         self.seed = int(seed)
         self.pool_dir = pool_dir
         self.cache_dir = cache_dir
         self.cache_version = str(cache_version)
+        self.memory_dir = memory_dir
 
         if spec.evaluate_slice is not None:
             self._eval_slice: Callable[[Any, Sequence[int]], Sequence[float]] = spec.evaluate_slice
@@ -787,11 +817,11 @@ class Arena:
                     "is_full": tr.is_full,
                     "pruned_reason": tr.pruned_reason,
                     "proven_quality": {
-                        "score": round(float(tr.score), 6),
-                        "delta_vs_baseline": round(delta, 6),
+                        "score": float(tr.score),
+                        "delta_vs_baseline": float(delta),
                         "ci95_lo": ci_lo,
                         "ci95_hi": ci_hi,
-                        "two_sigma_noise": round(two_sigma, 6),
+                        "two_sigma_noise": float(two_sigma),
                     },
                     "growth_velocity": {
                         "velocity": vel,
@@ -817,27 +847,37 @@ class Arena:
         )
 
         cache_stats = rt.stats()
-        if rt.cache is not None and sigma_noise > 1e-12:
+        if rt.cache is not None and sigma_noise > 1e-15:
             cache_stats["stochastic_evaluator_warning"] = True
 
         report: Dict[str, Any] = {
             "task_name": self.spec.task_name,
-            "baseline_score": round(float(base_trace.score), 6),
+            "aggregation": self.spec.aggregation,
+            "maximize": bool(self.spec.maximize),
+            "baseline_score": float(base_trace.score),
             "champion_id": champion.cid,
-            "champion_score": round(float(champion.score), 6),
-            "champion_delta": round(champ_o - base_o, 6),
+            "champion_score": float(champion.score),
+            "champion_delta": float(champ_o - base_o),
             "champion_candidate": champion.candidate,
             "cost_spent": round(cost_spent, 6),
             "budget": float(budget),
             "l0_cost": l0_race.cost_spent,
             "l0_saved": l0_race.full_equiv_saved,
-            "two_sigma_noise": round(two_sigma, 6),
+            "two_sigma_noise": float(two_sigma),
             "bandit": bandit.summary(),
             "directions": directions_brief,
             "diagnostics": diagnostics,
             "cache_stats": cache_stats,
             "l2_audit": l2_audit,
         }
+
+        # Optional strictly read-only post-run cross-domain hints (zero numeric search impact)
+        if self.memory_dir is not None:
+            if __package__:
+                from .memory_bank import MechanismBank
+            else:
+                from memory_bank import MechanismBank
+            report["memory_hints"] = MechanismBank(self.memory_dir).advise(report, limit=2)
 
         # Optional persistence into pool_dir (tree + underscore-prefixed _arena_brief.json)
         if self.pool_dir is not None:
@@ -969,5 +1009,21 @@ def format_brief(report: Dict[str, Any]) -> str:
             lines.append(
                 f"[WARNING] Blind Vault has been opened for {n_uniq} distinct champions on this task "
                 "-- holdout independence compromised."
+            )
+    mh = report.get("memory_hints") or {}
+    mh_hints = mh.get("hints") or []
+    mh_warn = mh.get("warning")
+    if mh_hints or mh_warn:
+        syms_s = ", ".join(_ascii(s) for s in (mh.get("symptoms") or []))
+        lines.append("")
+        lines.append(f"Cross-Domain Memory Hints (symptoms: {syms_s}):")
+        if mh_warn:
+            lines.append(f"  [WARNING] {_ascii(mh_warn)}")
+        for h in mh_hints[:2]:
+            tag_h = "TRAP" if h.get("kind") == "trap" else "MECH"
+            g_lbl = "falsifier" if h.get("kind") == "trap" else "fails_when"
+            lines.append(
+                f"  [{tag_h}] {_ascii(h.get('title', ''))} (from {_ascii(h.get('source_task', ''))}): "
+                f"{_ascii(h.get('action', ''))} | {g_lbl}: {_ascii(h.get('guard_condition', ''))}"
             )
     return "\n".join(lines)

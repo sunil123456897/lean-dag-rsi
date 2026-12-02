@@ -3533,6 +3533,766 @@ def main() -> int:
         f"d3_reason={l0_dir_map['d3_neg_spec']['pruned_reason']} d3_tag={l0_dir_map['d3_neg_spec']['tag']} donors={l0_donor_ids} asym_xo_calls={xo_called_24h[0]}",
     )
 
+    # --- 25. Lean-DAG-RSI v9.2 Cross-Domain MechanismBank & Structural Trap Graveyard ---
+    print("25. Lean-DAG-RSI v9.2 Cross-Domain MechanismBank & Structural Trap Graveyard (Quarantine, Immune System & CLI):")
+    from memory_bank import BUILTIN_CARDS, SYMPTOMS, MechanismBank, detect_symptoms
+
+    # 25a. Deterministic detection of all 7 symptoms + strictly read-only advise() (zero disk writes)
+    synth_rep_25a = {
+        "task_name": "brand_new_optimizer",
+        "aggregation": "min",
+        "maximize": True,
+        "champion_id": "d0",
+        "champion_delta": 0.05,
+        "two_sigma_noise": 0.20,
+        "directions": [
+            {"direction_id": "d0", "tag": "OVERFIT_RISK", "pruned_reason": None, "growth_velocity": {"status": "PLATEAU", "l1_steps": 3}},
+            {"direction_id": "d1", "tag": "COMPLEMENTARY", "pruned_reason": "halved"},
+            {"direction_id": "d2", "tag": "NOISE_DEAD", "pruned_reason": "nonfinite_blowup"},
+        ],
+        "diagnostics": {
+            "champion_worst_buckets": [{"bucket": 0, "champion": 1.00000}, {"bucket": 1, "champion": 1.00001}],
+            "top_donors": [{"donor_id": "d1", "oracle_union_gain": 0.5}],
+            "dead_buckets": {"count": 5, "total_buckets": 20, "hardest": []},
+        },
+        "l2_audit": {"exact_verify": {"ok": False}},
+    }
+    syms_ext_25a = detect_symptoms(synth_rep_25a)
+    synth_rep_l1_25a = {
+        "task_name": "non_ext_task",
+        "aggregation": "mean",
+        "maximize": True,
+        "champion_id": "d0",
+        "champion_delta": 1.0,
+        "two_sigma_noise": 0.0,
+        "directions": [{"direction_id": "d0", "tag": "WINNER", "growth_velocity": {"status": "PLATEAU", "l1_steps": 2}}],
+        "diagnostics": {
+            "champion_worst_buckets": [],
+            "top_donors": [{"donor_id": "d1", "oracle_union_gain": 0.5}],
+            "dead_buckets": {"count": 0, "total_buckets": 20},
+        },
+        "bandit": {"mutate": {"pulls": 4, "post_hit_rate": 0.20}},
+    }
+    syms_l1_25a = detect_symptoms(synth_rep_l1_25a)
+    all_7_covered = set(syms_ext_25a) | set(syms_l1_25a) == set(SYMPTOMS)
+    with tempfile.TemporaryDirectory(prefix="mem_25a_") as td_25a:
+        bank_25a = MechanismBank(td_25a)
+        adv_25a = bank_25a.advise(synth_rep_25a, limit=2)
+        no_disk_write_25a = not os.path.exists(bank_25a.db_path)
+        kinds_25a = [h["kind"] for h in adv_25a["hints"]]
+        check(
+            "25a. detect_symptoms covers all 7 closed symptoms deterministically (suppressing regime_split on extremal min); read-only advise() emits <=1 trap + <=1 mechanism with zero disk write",
+            all_7_covered
+            and ("regime_split" not in syms_ext_25a)
+            and ("regime_split" in syms_l1_25a)
+            and no_disk_write_25a
+            and len(adv_25a["hints"]) == 2
+            and kinds_25a.count("trap") <= 1
+            and kinds_25a.count("mechanism") <= 1
+            and len(BUILTIN_CARDS) == 8,
+            f"covered={len(set(syms_ext_25a) | set(syms_l1_25a))}/7 ext={syms_ext_25a} no_write={no_disk_write_25a} kinds={kinds_25a}",
+        )
+
+    # 25b. Hard Quarantine: bit-for-bit numeric parity (memory_dir=None vs tmp) + zero self-echo
+    with tempfile.TemporaryDirectory(prefix="mem_25b_") as td_25b:
+        spec_25b = ArenaSpec(
+            task_name="fresh_piecewise_solver",
+            baseline=np.full(80, -8.0, dtype=np.float64),
+            directions={"d0_pos": vec_24b["d0_pos"], "d3_neg_spec": vec_24b["d3_neg_spec"]},
+            evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+            n_buckets=80,
+            aggregation="mean",
+            maximize=True,
+        )
+        r_nomem = Arena(spec_25b, seed=19, memory_dir=None).run(budget=6.0)
+        r_withmem = Arena(spec_25b, seed=19, memory_dir=td_25b).run(budget=6.0)
+        self_echo_hints = MechanismBank(td_25b).query(
+            ["min_tie_plateau", "numerical_instability"],
+            current_task="open_heilbronn_triangle_13_16",
+            limit=2,
+        )
+        check(
+            "25b. memory_dir has zero numeric impact on Arena (bit-for-bit parity), omits memory_hints when None, and blocks self-domain echo",
+            r_nomem["champion_score"] == r_withmem["champion_score"]
+            and r_nomem["champion_id"] == r_withmem["champion_id"]
+            and r_nomem["cost_spent"] == r_withmem["cost_spent"]
+            and [(d["direction_id"], d["proven_quality"]["score"]) for d in r_nomem["directions"]]
+            == [(d["direction_id"], d["proven_quality"]["score"]) for d in r_withmem["directions"]]
+            and "memory_hints" not in r_nomem
+            and "memory_hints" in r_withmem
+            and len(r_withmem["memory_hints"]["hints"]) >= 1
+            and all(h["source_task"] != "heilbronn" for h in self_echo_hints),
+            f"parity={r_nomem['champion_score']==r_withmem['champion_score']} hints={len(r_withmem['memory_hints']['hints'])} self_echo_sources={[h['source_task'] for h in self_echo_hints]}",
+        )
+
+    # 25c. Anti-Gaming Immune System: same-domain dedup + 3-distinct-domain quarantine + Cyrillic Windows URI
+    with tempfile.TemporaryDirectory(prefix="тест_mem_25c_") as td_25c:
+        bank_25c = MechanismBank(td_25c)
+        seeded_25c = bank_25c.seed()
+        err_src_25c = False
+        err_ev_25c = False
+        try:
+            bank_25c.record_transfer_outcome("mech_regime_gated_hybrid", "modular_routing_v2", True, "self")
+        except ValueError:
+            err_src_25c = True
+        try:
+            bank_25c.record_transfer_outcome("mech_regime_gated_hybrid", "other_dom", True, "   ")
+        except ValueError:
+            err_ev_25c = True
+
+        # 3 repeated failures on SAME domain must NOT globally quarantine, but must hide for that domain
+        for _ in range(3):
+            st_same = bank_25c.record_transfer_outcome("mech_regime_gated_hybrid", "bad_dom_one", False, "no gain")
+        hidden_for_bad1 = bank_25c.query(["regime_split"], current_task="bad_dom_one") == []
+        still_visible_other = any(
+            h["card_id"] == "mech_regime_gated_hybrid"
+            for h in bank_25c.query(["regime_split"], current_task="fresh_dom_x")
+        )
+        # 2 more distinct failing domains -> global quarantine!
+        bank_25c.record_transfer_outcome("mech_regime_gated_hybrid", "bad_dom_two", False, "no gain 2")
+        st_q = bank_25c.record_transfer_outcome("mech_regime_gated_hybrid", "bad_dom_three", False, "no gain 3")
+        hidden_globally = bank_25c.query(["regime_split"], current_task="fresh_dom_x") == []
+        err_resurrect = False
+        try:
+            bank_25c.record_transfer_outcome("mech_regime_gated_hybrid", "fresh_dom_y", True, "try revive")
+        except ValueError:
+            err_resurrect = True
+        check(
+            "25c. MechanismBank enforces anti-gaming rules, same-domain failure dedup, 3-distinct-domain quarantine, and blocks silent resurrection on Cyrillic Windows path",
+            seeded_25c == len(BUILTIN_CARDS)
+            and err_src_25c
+            and err_ev_25c
+            and st_same["consecutive_failures"] == 1
+            and st_same["status"] == "active"
+            and hidden_for_bad1
+            and still_visible_other
+            and st_q["consecutive_failures"] == 3
+            and st_q["status"] == "quarantined"
+            and hidden_globally
+            and err_resurrect,
+            f"seeded={seeded_25c} same_cf={st_same['consecutive_failures']} q_status={st_q['status']} resurrect_blocked={err_resurrect}",
+        )
+
+    # 25d. Ranking Dynamics (verified w=1 > untested w=0 > failed f=1) + Custom Cyrillic Card ASCII Safety
+    with tempfile.TemporaryDirectory(prefix="mem_25d_") as td_25d:
+        bank_25d = MechanismBank(td_25d)
+        bank_25d.seed()
+        bank_25d.add_card(
+            {
+                "card_id": "mech_cyr_custom",
+                "kind": "mechanism",
+                "title": "Роутинг с проверкой",
+                "symptoms": ["regime_split"],
+                "action": "Использовать разбиение по наблюдаемому признаку",
+                "when_it_fails": "Не работает на однородном шуме",
+                "source_task": "alpha_optics",
+                "source_evidence": "verified on alpha_optics +1.5 OOS",
+            }
+        )
+        # Boost mech_cyr_custom with 1 verified transfer -> must outrank untested mech_regime_gated_hybrid
+        bank_25d.record_transfer_outcome("mech_cyr_custom", "beta_dispatch", True, "+0.9 OOS on beta")
+        q_win = bank_25d.query(["regime_split"], current_task="unrelated_gamma", limit=2)
+        top_after_win = q_win[0]["card_id"] if q_win else None
+        # Add 1 failure to mech_regime_gated_hybrid and mech_cyr_custom, add 3rd untested card -> untested beats failed
+        bank_25d.record_transfer_outcome("mech_regime_gated_hybrid", "fail_delta", False, "no gain")
+        bank_25d.record_transfer_outcome("mech_cyr_custom", "fail_eps", False, "no gain")
+        bank_25d.add_card(
+            {
+                "card_id": "mech_fresh_untested",
+                "kind": "mechanism",
+                "title": "Fresh untested mechanism",
+                "symptoms": ["regime_split"],
+                "action": "Test orthogonal split",
+                "when_it_fails": "Single-regime tasks",
+                "source_task": "fresh_src",
+                "source_evidence": "verified on fresh_src",
+            }
+        )
+        q_after_fail = bank_25d.query(["regime_split"], current_task="unrelated_gamma", limit=2)
+        top_after_fail = q_after_fail[0]["card_id"] if q_after_fail else None
+        # Check ASCII safety of format_brief when Cyrillic card is surfaced
+        bank_25d.record_transfer_outcome("mech_cyr_custom", "zeta_fluid", True, "+1.1 OOS")
+        rep_cyr_25d = Arena(
+            ArenaSpec(
+                task_name="unrelated_gamma",
+                baseline=np.full(80, -8.0, dtype=np.float64),
+                directions={"d0_pos": vec_24b["d0_pos"], "d3_neg_spec": vec_24b["d3_neg_spec"]},
+                evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+                n_buckets=80,
+            ),
+            seed=19,
+            memory_dir=td_25d,
+        ).run(budget=6.0)
+        brief_25d = format_brief(rep_cyr_25d)
+        check(
+            "25d. Ranking favors verified transfer (w=1 > w=0 > failed), and Cyrillic memory hints render strictly ASCII in format_brief",
+            top_after_win == "mech_cyr_custom"
+            and top_after_fail == "mech_fresh_untested"
+            and "Cross-Domain Memory Hints" in brief_25d
+            and all(ord(ch) < 128 for ch in brief_25d),
+            f"top_win={top_after_win} top_after_fail={top_after_fail} ascii={all(ord(ch) < 128 for ch in brief_25d)}",
+        )
+
+    # 25e. Corrupt DB Fail-Safe: Arena.run() never crashes on unreadable mechanism_bank.sqlite3
+    with tempfile.TemporaryDirectory(prefix="mem_25e_") as td_25e:
+        with open(os.path.join(td_25e, "mechanism_bank.sqlite3"), "wb") as fh_bad:
+            fh_bad.write(b"NOT_A_VALID_SQLITE_DATABASE_HEADER_0000")
+        rep_corrupt = Arena(
+            ArenaSpec(
+                task_name="corrupt_db_test",
+                baseline=np.full(80, -8.0, dtype=np.float64),
+                directions={"d0_pos": vec_24b["d0_pos"], "d3_neg_spec": vec_24b["d3_neg_spec"]},
+                evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+                n_buckets=80,
+            ),
+            seed=19,
+            memory_dir=td_25e,
+        ).run(budget=6.0)
+        brief_corrupt = format_brief(rep_corrupt)
+        check(
+            "25e. Corrupt mechanism_bank.sqlite3 fails safely without crashing Arena.run() and records memory_bank_unavailable warning",
+            rep_corrupt["champion_id"] == "d0_pos"
+            and rep_corrupt["memory_hints"].get("warning") == "memory_bank_unavailable"
+            and rep_corrupt["memory_hints"]["hints"] == []
+            and "memory_bank_unavailable" in brief_corrupt
+            and all(ord(ch) < 128 for ch in brief_corrupt),
+            f"champ={rep_corrupt['champion_id']} mh={rep_corrupt['memory_hints']}",
+        )
+
+    # 25f. CLI End-to-End: `dreamrsi.py memory {seed|list|add|outcome|query}` + `dreamrsi.py arena --demo --memory`
+    with tempfile.TemporaryDirectory(prefix="mem_cli_25f_") as td_25f:
+        cli_25f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dreamrsi.py")
+        p_seed = subprocess.run([sys.executable, cli_25f, "memory", "seed", "--memory-dir", td_25f], capture_output=True, text=True, timeout=30)
+        p_list = subprocess.run([sys.executable, cli_25f, "memory", "--memory-dir", td_25f, "list"], capture_output=True, text=True, timeout=30)
+        p_add = subprocess.run(
+            [
+                sys.executable,
+                cli_25f,
+                "memory",
+                "add",
+                "--memory-dir",
+                td_25f,
+                "--id",
+                "trap_cli_smoke",
+                "--kind",
+                "trap",
+                "--title",
+                "CLI smoke trap",
+                "--symptoms",
+                "regime_split",
+                "--action",
+                "Verify split generalizes OOS",
+                "--guard",
+                "Check held-out OOS split",
+                "--source-task",
+                "cli_src",
+                "--evidence",
+                "selftest 25f",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        p_bad_add = subprocess.run(
+            [
+                sys.executable,
+                cli_25f,
+                "memory",
+                "add",
+                "--memory-dir",
+                td_25f,
+                "--id",
+                "BAD ID!",
+                "--kind",
+                "trap",
+                "--title",
+                "Bad",
+                "--symptoms",
+                "unknown_sym",
+                "--action",
+                "x",
+                "--guard",
+                "y",
+                "--source-task",
+                "s",
+                "--evidence",
+                "e",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        p_out = subprocess.run(
+            [
+                sys.executable,
+                cli_25f,
+                "memory",
+                "outcome",
+                "--memory-dir",
+                td_25f,
+                "--id",
+                "trap_cli_smoke",
+                "--domain",
+                "cli_target_dom",
+                "--worked",
+                "true",
+                "--evidence",
+                "verified +1.0",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        p_q = subprocess.run(
+            [sys.executable, cli_25f, "memory", "query", "--memory-dir", td_25f, "--symptoms", "regime_split", "--task", "other_dom"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        p_ar = subprocess.run(
+            [sys.executable, cli_25f, "--pool", td_25f, "arena", "--demo", "--budget", "8", "--memory", td_25f],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        brief_json_25f = os.path.join(td_25f, "arena_demo", "_arena_brief.json")
+        p_q_brief = subprocess.run(
+            [sys.executable, cli_25f, "memory", "query", "--memory-dir", td_25f, "--brief", brief_json_25f],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        bad_brief_25f = os.path.join(td_25f, "bad_brief.json")
+        with open(bad_brief_25f, "w", encoding="utf-8") as fh_bb:
+            fh_bb.write("[]")
+        p_bad_brief = subprocess.run(
+            [sys.executable, cli_25f, "memory", "query", "--memory-dir", td_25f, "--brief", bad_brief_25f],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        corrupt_dir_25f = os.path.join(td_25f, "corrupt_sub")
+        os.makedirs(corrupt_dir_25f, exist_ok=True)
+        with open(os.path.join(corrupt_dir_25f, "mechanism_bank.sqlite3"), "wb") as fh_cb:
+            fh_cb.write(b"NOT_SQLITE")
+        p_corrupt_list = subprocess.run(
+            [sys.executable, cli_25f, "memory", "list", "--memory-dir", corrupt_dir_25f],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        check(
+            "25f. CLI `dreamrsi.py memory {seed|list|add|outcome|query --symptoms|--brief}` and `arena --demo --memory` execute cleanly with strict ASCII and rc=2 on bad inputs/corrupt DB",
+            p_seed.returncode == 0
+            and p_list.returncode == 0
+            and p_add.returncode == 0
+            and p_bad_add.returncode == 2
+            and p_out.returncode == 0
+            and p_q.returncode == 0
+            and p_ar.returncode == 0
+            and p_q_brief.returncode == 0
+            and p_bad_brief.returncode == 2
+            and p_corrupt_list.returncode == 2
+            and "trap_cli_smoke" in p_q.stdout
+            and "hints" in p_q_brief.stdout
+            and "Cross-Domain Memory Hints" in p_ar.stdout
+            and all(ord(ch) < 128 for ch in p_ar.stdout),
+            f"rcs={[p_seed.returncode, p_list.returncode, p_add.returncode, p_bad_add.returncode, p_out.returncode, p_q.returncode, p_ar.returncode, p_q_brief.returncode, p_bad_brief.returncode, p_corrupt_list.returncode]}",
+        )
+
+    # 25g. Adversarial Immune-System, Rollback, Handle-Leak, Cyrillic & Anti-Stuffing Falsifiers
+    import sqlite3 as _sqlite3
+    from memory_bank import _same_domain
+
+    # 1) Transactional DDL rollback on unseeded dir must not leave schema-less DB
+    with tempfile.TemporaryDirectory(prefix="mem_25g_rb_") as td_rb:
+        b_rb = MechanismBank(td_rb)
+        rb_err = False
+        try:
+            b_rb.record_transfer_outcome("unknown_card_id", "alpha_target", True, "ev")
+        except ValueError:
+            rb_err = True
+        rb_no_file = not os.path.exists(b_rb.db_path)
+        rb_cards_ok = len(b_rb.list_cards()) == len(BUILTIN_CARDS)
+
+    # 2) Leak-free PRAGMA error on corrupt DB (Windows os.remove succeeds immediately)
+    with tempfile.TemporaryDirectory(prefix="mem_25g_lk_") as td_lk:
+        p_lk = os.path.join(td_lk, "mechanism_bank.sqlite3")
+        with open(p_lk, "wb") as fh_lk:
+            fh_lk.write(b"NOT_A_VALID_SQLITE_HEADER")
+        b_lk = MechanismBank(td_lk)
+        lk_err = False
+        lk_removed = False
+        try:
+            b_lk.seed()
+        except _sqlite3.Error:
+            lk_err = True
+            os.remove(p_lk)
+            lk_removed = not os.path.exists(p_lk)
+
+    # 3) Domain-family dedup, stale-win streak immunity, Cyrillic domains, generic token safety, anti-stuffing & anti-starvation
+    with tempfile.TemporaryDirectory(prefix="mem_25g_im_") as td_im:
+        b_im = MechanismBank(td_im)
+        b_im.seed()
+        builtin_no_self_sabotage = (
+            any(
+                h["card_id"] == "trap_noise_floor_overbranching"
+                for h in b_im.query(["noise_floor_stall"], current_task="stochastic_portfolio", limit=2)
+            )
+            and any(
+                h["card_id"] == "mech_regime_gated_hybrid"
+                for h in b_im.query(["regime_split"], current_task="vehicle_routing", limit=2)
+            )
+            and any(
+                h["card_id"] == "mech_regime_gated_hybrid"
+                for h in b_im.query(["regime_split"], current_task="modular_packing", limit=2)
+            )
+            and all(
+                h["card_id"] != "mech_regime_gated_hybrid"
+                for h in b_im.query(["regime_split"], current_task="modular_routing", limit=2)
+            )
+            and any(
+                h["card_id"] == "mech_backward_stepping_stone"
+                for h in b_im.query(["blind_spot_dead_buckets"], current_task="bucket_sort", limit=2)
+            )
+        )
+        try:
+            b_im.record_transfer_outcome("mech_regime_gated_hybrid", "modular_routing", True, "self")
+            builtin_no_self_sabotage = False
+        except ValueError:
+            pass
+        # Same domain family ("btcusdt_1h", "btcusdt_4h", "btcusdt_1d") -> 1 failure, stays active
+        for v_dom in ("btcusdt_1h", "btcusdt_4h", "btcusdt_1d"):
+            st_fam = b_im.record_transfer_outcome("mech_regime_gated_hybrid", v_dom, False, "same family")
+        # Win on alpha_optics_v2 after failure on alpha_optics_v1 clears v1 from failed_domains
+        b_im.record_transfer_outcome("mech_floater_active_frame_split", "alpha_optics_v1", False, "fail v1")
+        st_clr = b_im.record_transfer_outcome("mech_floater_active_frame_split", "alpha_optics_v2", True, "win v2")
+        vis_after_clr = any(
+            h["card_id"] == "mech_floater_active_frame_split"
+            for h in b_im.query(["min_tie_plateau"], current_task="alpha_optics_v2", limit=2)
+        )
+        # Trust farming blocked on same family
+        for v_win in ("alpha_optics_v3", "alpha_optics_v4"):
+            st_farm = b_im.record_transfer_outcome("mech_floater_active_frame_split", v_win, True, "replay fam")
+        # Stale-win replay must NOT reset failure streak
+        b_im.record_transfer_outcome("mech_backward_stepping_stone", "dom_first", True, "win 1")
+        b_im.record_transfer_outcome("mech_backward_stepping_stone", "dom_second", False, "fail 1")
+        b_im.record_transfer_outcome("mech_backward_stepping_stone", "dom_third", False, "fail 2")
+        b_im.record_transfer_outcome("mech_backward_stepping_stone", "dom_first", True, "stale replay")
+        st_stale_q = b_im.record_transfer_outcome("mech_backward_stepping_stone", "dom_fourth", False, "fail 3")
+        # Post-quarantine failure must not mutate card
+        st_post_q = b_im.record_transfer_outcome("mech_backward_stepping_stone", "dom_fifth", False, "after q")
+        post_q_immutable = (
+            st_post_q["failed_domains"] == st_stale_q["failed_domains"]
+            and st_post_q["consecutive_failures"] == st_stale_q["consecutive_failures"]
+            and st_post_q["last_evidence"] == st_stale_q["last_evidence"]
+        )
+        # Cyrillic source_task + generic token non-collision + symptom stuffing cap (>2 rejected)
+        b_im.add_card(
+            {
+                "card_id": "mech_cyr_src",
+                "kind": "mechanism",
+                "title": "Cyrillic domain card",
+                "symptoms": ["l1_plateau"],
+                "action": "Use orthogonal basis",
+                "when_it_fails": "On 1D tasks",
+                "source_task": "нейронка_тест",
+                "source_evidence": "verified on нейронка_тест",
+            }
+        )
+        stuff_err = False
+        try:
+            b_im.add_card(
+                {
+                    "card_id": "mech_stuffed",
+                    "kind": "mechanism",
+                    "title": "Stuffed",
+                    "symptoms": ["l1_plateau", "regime_split", "min_tie_plateau"],
+                    "action": "x",
+                    "when_it_fails": "y",
+                    "source_task": "stuff_src",
+                    "source_evidence": "ev",
+                }
+            )
+        except ValueError:
+            stuff_err = True
+        arena_not_suppressed = any(
+            h["card_id"] == "trap_noise_floor_overbranching"
+            for h in b_im.query(["noise_floor_stall"], current_task="arena", limit=2)
+        )
+        # Unrelated tokens with shared inner substrings ("table" in "unstable"/"mutable") MUST be distinct domains
+        b_im.add_card(
+            {
+                "card_id": "mech_sub_test",
+                "kind": "mechanism",
+                "title": "Inner substring quarantine test",
+                "symptoms": ["l1_plateau"],
+                "action": "test",
+                "when_it_fails": "always",
+                "source_task": "subsrc_unique",
+                "source_evidence": "ev",
+            }
+        )
+        for u_dom in ("hash_table", "unstable_pde", "mutable_ast"):
+            st_sub_q = b_im.record_transfer_outcome("mech_sub_test", u_dom, False, "fail distinct")
+        cyr_domain_ok = (
+            not _same_domain("задача_1", "другая_1")
+            and _same_domain("биткоин_1h", "биткоин_4h")
+            and not _same_domain("test", "backtest_btc")
+            and _same_domain("heilbronn13", "heilbronn")
+            and not _same_domain("sharpe_ratio", "sensor_calibration")
+        )
+        # Veteran on 2-failure streak (w=10, cf=2) must lose to clean verified newcomer (w=1, cf=0)
+        b_im.add_card(
+            {
+                "card_id": "mech_vet",
+                "kind": "mechanism",
+                "title": "Veteran card",
+                "symptoms": ["l1_plateau"],
+                "action": "v",
+                "when_it_fails": "f",
+                "source_task": "vet_src",
+                "source_evidence": "ev",
+            }
+        )
+        b_im.add_card(
+            {
+                "card_id": "mech_new",
+                "kind": "mechanism",
+                "title": "Newcomer card",
+                "symptoms": ["l1_plateau"],
+                "action": "n",
+                "when_it_fails": "f",
+                "source_task": "new_src",
+                "source_evidence": "ev",
+            }
+        )
+        for d_win in (
+            "optics_a",
+            "fluid_b",
+            "routing_c",
+            "circuit_d",
+            "kernel_e",
+            "packing_f",
+            "lattice_g",
+            "graph_h",
+            "signal_i",
+            "tensor_j",
+        ):
+            b_im.record_transfer_outcome("mech_vet", d_win, True, "win")
+        b_im.record_transfer_outcome("mech_vet", "seismic_x", False, "fail1")
+        b_im.record_transfer_outcome("mech_vet", "thermal_y", False, "fail2")
+        b_im.record_transfer_outcome("mech_new", "acoustics_z", True, "win1")
+        q_vet = b_im.query(["l1_plateau"], current_task="fresh_eval_dom", limit=2)
+        newcomer_beats_vet = bool(q_vet) and q_vet[0]["card_id"] == "mech_new"
+        check(
+            "25g. Adversarial falsifiers: rollback cleanup, leak-free corrupt handle, domain-family dedup, stale-win immunity, no inner-substring collision, builtin non-sabotage, symptom cap & anti-starvation",
+            rb_err
+            and rb_no_file
+            and rb_cards_ok
+            and lk_err
+            and lk_removed
+            and st_fam["status"] == "active"
+            and st_fam["consecutive_failures"] == 1
+            and st_clr["failed_domains"] == []
+            and vis_after_clr
+            and len(st_farm["verified_domains"]) == 1
+            and st_stale_q["status"] == "quarantined"
+            and st_stale_q["consecutive_failures"] == 3
+            and post_q_immutable
+            and stuff_err
+            and arena_not_suppressed
+            and builtin_no_self_sabotage
+            and st_sub_q["status"] == "quarantined"
+            and st_sub_q["consecutive_failures"] == 3
+            and cyr_domain_ok
+            and newcomer_beats_vet,
+            f"rb={(rb_err, rb_no_file, rb_cards_ok)} lk={(lk_err, lk_removed)} fam={(st_fam['status'], st_fam['consecutive_failures'])} sub_q={(st_sub_q['status'], st_sub_q['consecutive_failures'])} nosab={builtin_no_self_sabotage} cyr={cyr_domain_ok} vet={newcomer_beats_vet}",
+        )
+
+    # 25h. Live Arena.run() -> detect_symptoms() Scale, Binary 19/20 Ceiling, Deterministic Baseline & Corrupt-Row Falsifiers
+    with tempfile.TemporaryDirectory(prefix="mem_25h_live_") as td_25h:
+        # 1) Live Arena.run() on small-scale extremal min WITH realistic slack buckets:
+        #    b0=1e-7, b1=9e-7 (9x gap) + 18 unchanged slack buckets at 1e-3 -> symptoms == [] (no min_tie_plateau, no regime_split, no blind_spot_dead_buckets);
+        #    live Arena.run() on genuinely tied b0=1e-7, b1=1.00005e-7 MUST emit min_tie_plateau.
+        base_ext_slack = np.array([1e-8, 5e-7] + [1e-3] * 18, dtype=np.float64)
+        cand_ext_gap = np.array([1e-7, 9e-7] + [1e-3] * 18, dtype=np.float64)
+        cand_ext_alt = np.array([5e-8, 2e-3] + [1e-3] * 18, dtype=np.float64)
+        cand_ext_tie = np.array([1e-7, 1.00005e-7] + [1e-3] * 18, dtype=np.float64)
+        rep_ext_gap = Arena(
+            ArenaSpec(
+                task_name="small_geom_slack",
+                baseline=base_ext_slack,
+                directions={"d_gap": cand_ext_gap, "d_alt": cand_ext_alt},
+                evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+                n_buckets=20,
+                aggregation="min",
+                maximize=True,
+            ),
+            seed=1,
+            memory_dir=td_25h,
+        ).run(budget=4.0)
+        rep_ext_tie = Arena(
+            ArenaSpec(
+                task_name="small_geom_tie",
+                baseline=base_ext_slack,
+                directions={"d_tie": cand_ext_tie},
+                evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+                n_buckets=20,
+                aggregation="min",
+                maximize=True,
+            ),
+            seed=1,
+            memory_dir=td_25h,
+        ).run(budget=4.0)
+        syms_ext_gap = rep_ext_gap["memory_hints"]["symptoms"]
+        syms_ext_tie = rep_ext_tie["memory_hints"]["symptoms"]
+        dead_ext_slack = rep_ext_gap["diagnostics"]["dead_buckets"]
+
+        # 2) Live Arena.run() binary 0/1 task:
+        #    (a) baseline=5/20; 20/20 & 19/20 (only 1/20=5% dead) -> NO blind_spot_dead_buckets; 15/20 (5/20=25% dead) -> YES
+        #    (b) high-baseline 19/20 when champion == baseline -> below_champion_count == 1 & symptoms == []
+        base_bin = np.array([1.0] * 5 + [0.0] * 15, dtype=np.float64)
+        champ_perfect = np.ones(20, dtype=np.float64)
+        champ_19_20 = np.array([1.0] * 19 + [0.0], dtype=np.float64)
+        champ_partial = np.array([1.0] * 15 + [0.0] * 5, dtype=np.float64)
+        rep_bin_perfect = Arena(
+            ArenaSpec(
+                task_name="bin_perfect",
+                baseline=base_bin,
+                directions={"d_perf": champ_perfect},
+                evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+                n_buckets=20,
+                aggregation="mean",
+                maximize=True,
+            ),
+            seed=1,
+            memory_dir=td_25h,
+        ).run(budget=4.0)
+        rep_bin_19 = Arena(
+            ArenaSpec(
+                task_name="bin_nineteen",
+                baseline=base_bin,
+                directions={"d_19": champ_19_20},
+                evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+                n_buckets=20,
+                aggregation="mean",
+                maximize=True,
+            ),
+            seed=1,
+            memory_dir=td_25h,
+        ).run(budget=4.0)
+        rep_bin_partial = Arena(
+            ArenaSpec(
+                task_name="bin_partial",
+                baseline=base_bin,
+                directions={"d_part": champ_partial},
+                evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+                n_buckets=20,
+                aggregation="mean",
+                maximize=True,
+            ),
+            seed=1,
+            memory_dir=td_25h,
+        ).run(budget=4.0)
+        rep_bin_base19 = Arena(
+            ArenaSpec(
+                task_name="bin_base19",
+                baseline=champ_19_20,
+                directions={"d_worse": np.array([1.0] * 18 + [0.0, 0.0], dtype=np.float64)},
+                evaluate_slice=lambda arr, idxs: [float(arr[i]) for i in idxs],
+                n_buckets=20,
+                aggregation="mean",
+                maximize=True,
+            ),
+            seed=1,
+            memory_dir=td_25h,
+        ).run(budget=4.0)
+        syms_perf = rep_bin_perfect["memory_hints"]["symptoms"]
+        syms_19 = rep_bin_19["memory_hints"]["symptoms"]
+        syms_part = rep_bin_partial["memory_hints"]["symptoms"]
+        syms_base19 = rep_bin_base19["memory_hints"]["symptoms"]
+        dead_19 = rep_bin_19["diagnostics"]["dead_buckets"]
+        dead_base19 = rep_bin_base19["diagnostics"]["dead_buckets"]
+
+        # 3) Live Arena.run() on 1e-7-scale stochastic evaluator (cache_dir=None, noise_probes=3):
+        #    unrounded two_sigma_noise > 0 catches noise_floor_stall even when two_sigma < 5e-7
+        rng_stoch_25h = np.random.default_rng(2026)
+
+        def _eval_tiny_stoch(offset: float, idxs: Sequence[int]) -> List[float]:
+            return [float(1e-7 + offset + rng_stoch_25h.normal(0.0, 1e-7)) for _ in idxs]
+
+        rep_tiny_stoch = Arena(
+            ArenaSpec(
+                task_name="tiny_stoch_scale",
+                baseline=0.0,
+                directions={"d_tiny": 1e-8},
+                evaluate_slice=_eval_tiny_stoch,
+                n_buckets=20,
+                aggregation="mean",
+                maximize=True,
+            ),
+            seed=1,
+            memory_dir=td_25h,
+        ).run(budget=6.0, noise_probes=3)
+        syms_tiny_stoch = rep_tiny_stoch["memory_hints"]["symptoms"]
+
+    # 4) Deterministic baseline wins with all directions strictly worse -> no noise_floor_stall & no borrowed PLATEAU
+    syms_det_base = detect_symptoms(
+        {
+            "task_name": "det_base",
+            "aggregation": "mean",
+            "maximize": True,
+            "champion_id": "baseline",
+            "champion_delta": 0.0,
+            "two_sigma_noise": 0.0,
+            "directions": [
+                {
+                    "direction_id": "d0",
+                    "tag": "NOISE_DEAD",
+                    "proven_quality": {"delta_vs_baseline": -1.0, "ci95_lo": -1.5},
+                    "growth_velocity": {"status": "PLATEAU", "l1_steps": 5},
+                }
+            ],
+            "diagnostics": {"dead_buckets": {"count": 0, "total_buckets": 20}},
+        }
+    )
+    # 5) Nullable partial report fields + tampered SQLite column ('null') fail safely
+    syms_nullable = detect_symptoms(
+        {
+            "bandit": {"mutate": {"pulls": None, "post_hit_rate": None}},
+            "diagnostics": {"dead_buckets": {"count": None, "total_buckets": None}},
+        }
+    )
+    with tempfile.TemporaryDirectory(prefix="mem_25h_null_") as td_null:
+        b_null = MechanismBank(td_null)
+        b_null.seed()
+        c_null = _sqlite3.connect(b_null.db_path)
+        c_null.execute("UPDATE cards SET symptoms_json='null' WHERE card_id='mech_regime_gated_hybrid'")
+        c_null.commit()
+        c_null.close()
+        adv_null = b_null.advise({"diagnostics": {"top_donors": [{"donor_id": "d1"}]}}, limit=2)
+    check(
+        "25h. Live Arena.run() falsifiers: 1e-7 extremal slack + tie, 0/1 19/20 ceiling & high-baseline, 1e-7 stochastic noise_floor_stall, deterministic baseline & corrupt JSON",
+        syms_ext_gap == []
+        and dead_ext_slack["below_champion_count"] == 0
+        and ("min_tie_plateau" in syms_ext_tie)
+        and syms_perf == []
+        and syms_19 == []
+        and dead_19["count"] == 6
+        and dead_19["below_champion_count"] == 1
+        and syms_base19 == []
+        and dead_base19["below_champion_count"] == 1
+        and ("blind_spot_dead_buckets" in syms_part)
+        and rep_tiny_stoch["two_sigma_noise"] > 0.0
+        and ("noise_floor_stall" in syms_tiny_stoch)
+        and ("noise_floor_stall" not in syms_det_base)
+        and ("l1_plateau" not in syms_det_base)
+        and syms_nullable == []
+        and adv_null.get("warning") == "memory_bank_unavailable",
+        f"ext_gap={syms_ext_gap} slack_bc={dead_ext_slack['below_champion_count']} ext_tie={syms_ext_tie} s19={syms_19} base19={syms_base19} b19_bc={dead_base19['below_champion_count']} stoch_2s={rep_tiny_stoch['two_sigma_noise']:.3e} stoch_syms={syms_tiny_stoch}",
+    )
+
     print()
     if FAILURES:
         print(f"RESULT: {len(FAILURES)} FAILED -> {FAILURES}")

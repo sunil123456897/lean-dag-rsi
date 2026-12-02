@@ -810,6 +810,7 @@ def cmd_arena(args: argparse.Namespace) -> int:
             if SCRIPTS_DIR not in sys.path:
                 sys.path.insert(0, SCRIPTS_DIR)
             from arena import Arena, ArenaSpec, format_brief
+            from tree import default_pool_dir
 
             N_BUCKETS = 80  # Replace with your real dataset / instance count
 
@@ -839,7 +840,8 @@ def cmd_arena(args: argparse.Namespace) -> int:
             )
 
             if __name__ == "__main__":
-                # Pass cache_dir="./.arena_cache" for crash-safe resume & max_workers=4 for parallel eval
+                # Pass cache_dir="./.arena_cache" for crash-safe resume, max_workers=4 for parallel eval,
+                # and memory_dir=default_pool_dir() for opt-in cross-domain trap/mechanism hints
                 report = Arena(spec, seed=42).run(budget=24.0, max_workers=1)
                 print(format_brief(report))
             '''
@@ -877,17 +879,97 @@ def cmd_arena(args: argparse.Namespace) -> int:
         crossover=lambda u, v: 0.5 * (u.candidate + v.candidate),
         exact_verify=lambda c: (bool(np.all(np.isfinite(c))), {"norm": round(float(np.linalg.norm(c)), 4)}),
     )
+    raw_mem = getattr(args, "memory", None)
+    mem_dir = (args.pool or default_pool_dir()) if raw_mem == "__DEFAULT__" else raw_mem
     rep = Arena(
         spec,
         seed=7,
         pool_dir=args.pool,
         cache_dir=getattr(args, "cache_dir", None),
+        memory_dir=mem_dir,
     ).run(
         budget=float(args.budget),
         max_workers=max(1, int(getattr(args, "workers", 1))),
     )
     print(format_brief(rep))
     return 0
+
+
+def cmd_memory(args: argparse.Namespace) -> int:
+    """Lean-DAG-RSI v9.2 Cross-Domain Mechanism Bank & Structural Trap Graveyard CLI."""
+    import sqlite3
+    from memory_bank import MechanismBank
+
+    mem_dir = getattr(args, "memory_dir", None) or args.pool or default_pool_dir()
+    bank = MechanismBank(mem_dir)
+    act = args.mem_cmd
+    try:
+        if act == "seed":
+            inserted = bank.seed()
+            total = len(bank.list_cards(include_quarantined=True))
+            print(
+                json.dumps(
+                    {"db_path": bank.db_path, "inserted": inserted, "total_cards": total},
+                    ensure_ascii=True,
+                    indent=2,
+                )
+            )
+            return 0
+        if act == "list":
+            cards = bank.list_cards(include_quarantined=bool(getattr(args, "all", False)))
+            print(json.dumps({"db_path": bank.db_path, "count": len(cards), "cards": cards}, ensure_ascii=True, indent=2))
+            return 0
+        if act == "query":
+            if getattr(args, "brief", None):
+                with open(args.brief, "r", encoding="utf-8") as fh:
+                    rep = json.load(fh)
+                if not isinstance(rep, dict):
+                    raise ValueError("--brief JSON must be a JSON object")
+                if getattr(args, "task", None):
+                    rep["task_name"] = args.task
+                out = bank.advise(rep, limit=int(getattr(args, "limit", 2)))
+            else:
+                syms = [s.strip() for s in str(getattr(args, "symptoms", "") or "").split(",") if s.strip()]
+                hints = bank.query(
+                    syms,
+                    current_task=str(getattr(args, "task", "") or ""),
+                    limit=int(getattr(args, "limit", 2)),
+                )
+                out = {"symptoms": syms, "hints": hints}
+            print(json.dumps(out, ensure_ascii=True, indent=2))
+            return 0
+        if act == "add":
+            cid = bank.add_card(
+                {
+                    "card_id": args.id,
+                    "kind": args.kind,
+                    "title": args.title,
+                    "symptoms": [s.strip() for s in str(args.symptoms).split(",") if s.strip()],
+                    "action": args.action,
+                    "guard_condition": args.guard,
+                    "source_task": args.source_task,
+                    "source_evidence": args.evidence,
+                }
+            )
+            print(json.dumps({"added": cid, "db_path": bank.db_path}, ensure_ascii=True, indent=2))
+            return 0
+        if act == "outcome":
+            worked_str = str(args.worked).strip().lower()
+            if worked_str not in ("true", "false", "1", "0", "yes", "no"):
+                raise ValueError(f"--worked must be true|false, got {args.worked!r}")
+            worked = worked_str in ("true", "1", "yes")
+            updated = bank.record_transfer_outcome(
+                card_id=args.id,
+                target_domain=args.domain,
+                worked=worked,
+                evidence=args.evidence,
+            )
+            print(json.dumps(updated, ensure_ascii=True, indent=2))
+            return 0
+    except (ValueError, OSError, sqlite3.Error, json.JSONDecodeError, TypeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 2
 
 
 def main(argv: list | None = None) -> int:
@@ -976,8 +1058,66 @@ def main(argv: list | None = None) -> int:
     ar_sub.add_argument("--budget", type=float, default=16.0, help="compute budget in full-eval equivalents")
     ar_sub.add_argument("--workers", type=int, default=1, help="parallel workers for bucket/batch evaluation")
     ar_sub.add_argument("--cache-dir", default=None, help="directory for SQLite WAL bucket cache and resume")
+    ar_sub.add_argument(
+        "--memory",
+        nargs="?",
+        const="__DEFAULT__",
+        default=None,
+        help="enable read-only cross-domain memory hints (optional directory; defaults to pool dir)",
+    )
     ar_sub.add_argument("--force", action="store_true", help="overwrite existing template file")
     ar_sub.set_defaults(func=cmd_arena)
+
+    mem_parent = argparse.ArgumentParser(add_help=False)
+    mem_parent.add_argument(
+        "--memory-dir",
+        default=None,
+        help="override mechanism bank directory (defaults to --pool or default_pool_dir())",
+    )
+    mem_sub_parent = argparse.ArgumentParser(add_help=False)
+    mem_sub_parent.add_argument(
+        "--memory-dir",
+        default=argparse.SUPPRESS,
+        help="override mechanism bank directory",
+    )
+    mem_sub = sub.add_parser(
+        "memory",
+        parents=[mem_parent],
+        help="manage cross-domain MechanismBank & Structural Trap Graveyard (v9.2)",
+    )
+    mem_actions = mem_sub.add_subparsers(dest="mem_cmd", required=True)
+
+    m_seed = mem_actions.add_parser("seed", parents=[mem_sub_parent], help="initialize DB and seed verified builtin cards")
+    m_seed.set_defaults(func=cmd_memory)
+
+    m_list = mem_actions.add_parser("list", parents=[mem_sub_parent], help="list cards in the mechanism bank")
+    m_list.add_argument("--all", action="store_true", help="include quarantined cards")
+    m_list.set_defaults(func=cmd_memory)
+
+    m_q = mem_actions.add_parser("query", parents=[mem_sub_parent], help="query hints by symptoms or _arena_brief.json")
+    m_q.add_argument("--brief", default=None, help="path to _arena_brief.json")
+    m_q.add_argument("--symptoms", default="", help="comma-separated structural symptom codes")
+    m_q.add_argument("--task", default="", help="current task name (excluded from self-echo)")
+    m_q.add_argument("--limit", type=int, default=2, help="max hints (capped at 2)")
+    m_q.set_defaults(func=cmd_memory)
+
+    m_add = mem_actions.add_parser("add", parents=[mem_sub_parent], help="add a verified trap or mechanism card")
+    m_add.add_argument("--id", required=True, help="unique slug card_id")
+    m_add.add_argument("--kind", required=True, choices=("trap", "mechanism"))
+    m_add.add_argument("--title", required=True)
+    m_add.add_argument("--symptoms", required=True, help="comma-separated symptom codes")
+    m_add.add_argument("--action", required=True)
+    m_add.add_argument("--guard", required=True, help="fast_falsifier (trap) or when_it_fails (mechanism)")
+    m_add.add_argument("--source-task", required=True)
+    m_add.add_argument("--evidence", required=True)
+    m_add.set_defaults(func=cmd_memory)
+
+    m_out = mem_actions.add_parser("outcome", parents=[mem_sub_parent], help="record verified cross-domain transfer outcome")
+    m_out.add_argument("--id", required=True, help="card_id")
+    m_out.add_argument("--domain", required=True, help="target domain name")
+    m_out.add_argument("--worked", required=True, help="true or false")
+    m_out.add_argument("--evidence", required=True, help="verified metric/test evidence")
+    m_out.set_defaults(func=cmd_memory)
 
     args = ap.parse_args(argv)
     return args.func(args)
